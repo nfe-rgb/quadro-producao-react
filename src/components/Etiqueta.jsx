@@ -175,17 +175,17 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
         {interrompida && <div className="badge-interrompida">⚠️ Produção Interrompida</div>}
         {customer && <div><b>Cliente:</b> {customer}</div>}
         {o.product && <div><b>Produto:</b> {o.product}</div>}
-        <div className="etiqueta-tv-meta">
-          {o.color && <span><b>Cor:</b> {o.color}</span>}
-          {o.qty && (
-            <span className="etiqueta-qty">
-              <b>Peças apontadas:</b>{' '}
+        {o.color && <div><b>Cor:</b> {o.color}</div>}
+        {o.qty && (
+          <div className="etiqueta-tv-quantity">
+            <b>Peças apontadas:</b>
+            <span>
               {displayLidas != null
                 ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
                 : fmtThousands(o.qty)}
             </span>
-          )}
-        </div>
+          </div>
+        )}
         <div className="etiqueta-tv-progress-row">
           {hasProgress && (
             <div className="etiqueta-progress">
@@ -201,8 +201,8 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
           {saldoBadge}
         </div>
         <div className="etiqueta-tv-meta">
-          {volumeDisplay && <span><b>Volumes apontados / previstos:</b> {volumeDisplay}</span>}
-          {o.standard && <span><b>Padrão da embalagem:</b> {fmtThousands(o.standard)}</span>}
+          {volumeDisplay && <div><b>Volumes apontados / previstos:</b> {volumeDisplay}</div>}
+          {o.standard && <div><b>Padrão da embalagem:</b> {fmtThousands(o.standard)}</div>}
         </div>
       </div>
     )

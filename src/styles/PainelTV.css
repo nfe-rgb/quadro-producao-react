@@ -109,7 +109,7 @@
 
 .tv-items-grid {
   display: grid;
-  grid-template-rows: minmax(0, 1.3fr) minmax(0, 0.7fr);
+  grid-template-rows: minmax(0, 1.55fr) minmax(0, 0.65fr);
   gap: clamp(5px, 0.45vw, 14px);
   min-width: 0;
   min-height: 0;
@@ -117,7 +117,7 @@
 }
 
 .tv-items-grid--with-notice {
-  grid-template-rows: minmax(0, 1.25fr) auto minmax(0, 0.75fr);
+  grid-template-rows: minmax(0, 1.5fr) auto minmax(0, 0.6fr);
 }
 
 .tv-item-wrap {
@@ -145,7 +145,7 @@
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
   padding: clamp(6px, 0.4vw, 14px) clamp(7px, 0.55vw, 16px);
   border: 1px solid #d4dde5;
   border-left: clamp(4px, 0.32vw, 8px) solid #aeb9c2;
@@ -202,11 +202,11 @@
 .tv-item-wrap .etiqueta-tv-layout {
   display: flex;
   flex-direction: column;
-  gap: clamp(2px, 0.2vh, 5px);
+  gap: clamp(1px, 0.14vh, 3px);
   min-width: 0;
   padding: 0;
-  font-size: clamp(13px, 1.4vh, 22px);
-  line-height: 1.2;
+  font-size: clamp(11px, 0.7vw, 13px);
+  line-height: 1.08;
 }
 
 .tv-item-wrap .small.etiqueta-tv-layout > div {
@@ -214,15 +214,33 @@
   overflow-wrap: anywhere;
 }
 
-.tv-item-wrap .etiqueta-tv-meta {
+.tv-item-wrap .etiqueta-tv-quantity {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 3px 12px;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.tv-item-wrap .etiqueta-tv-quantity b {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.tv-item-wrap .etiqueta-tv-quantity > span {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tv-item-wrap .etiqueta-tv-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
   min-width: 0;
 }
 
-.tv-item-wrap .etiqueta-tv-meta > span {
+.tv-item-wrap .etiqueta-tv-meta > div {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -312,8 +330,8 @@
 }
 
 .tv-item-wrap .small {
-  font-size: clamp(10px, 0.75vw, 14px);
-  line-height: 1.15;
+  font-size: clamp(10px, 0.68vw, 12px);
+  line-height: 1.08;
 }
 
 .tv-item-wrap .stop-reason-below {
@@ -416,7 +434,7 @@
   }
 
   .tv-item-wrap .etiqueta-tv-layout {
-    font-size: clamp(10px, 0.75vw, 14px);
+    font-size: clamp(11px, 0.7vw, 13px);
   }
 
   .tv-transition-notice {
