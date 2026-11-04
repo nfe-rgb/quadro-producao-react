@@ -116,7 +116,9 @@ declare
   v_item public.sales_order_items%rowtype;
   v_sales_order_identifier text;
   v_customer text;
-  v_produced_quantity numeric;
+  v_inventory_quantity numeric;
+  v_inventory_created_at timestamptz;
+  v_stock_entries_quantity numeric;
   v_previously_invoiced numeric;
   v_available_quantity numeric;
   v_invoice_id uuid;
@@ -149,18 +151,32 @@ begin
   from public.sales_orders so
   where so.id = v_item.sales_order_id;
 
-  select coalesce(sum(ps.qty_pieces), 0)
-    into v_produced_quantity
-  from public.production_scans ps
-  join public.orders o on o.id = ps.order_id
-  where btrim(split_part(coalesce(o.product, ''), '-', 1)) = btrim(v_item.code);
+  select inventory.quantity, inventory.created_at
+    into v_inventory_quantity, v_inventory_created_at
+  from public.finished_product_inventory_counts inventory
+  where inventory.item_code = v_item.code
+    and lower(btrim(inventory.client)) = lower(btrim(v_customer))
+  order by inventory.created_at desc, inventory.id desc
+  limit 1;
+
+  select coalesce(sum(entry.qty_pieces), 0)
+    into v_stock_entries_quantity
+  from public.finished_product_stock_entries entry
+  where entry.item_code = v_item.code
+    and lower(btrim(entry.client)) = lower(btrim(v_customer))
+    and (v_inventory_created_at is null or entry.created_at > v_inventory_created_at);
 
   select coalesce(sum(si.quantity), 0)
     into v_previously_invoiced
   from public.sales_invoices si
-  where si.item_code = v_item.code;
+  where si.item_code = v_item.code
+    and lower(btrim(coalesce(si.customer, ''))) = lower(btrim(coalesce(v_customer, '')))
+    and (v_inventory_created_at is null or si.created_at > v_inventory_created_at);
 
-  v_available_quantity := greatest(0, v_produced_quantity - v_previously_invoiced);
+  v_available_quantity := greatest(
+    0,
+    coalesce(v_inventory_quantity, 0) + v_stock_entries_quantity - v_previously_invoiced
+  );
   if p_quantity > v_available_quantity then
     raise exception 'Estoque insuficiente para faturar. Disponível: %.',
       v_available_quantity using errcode = '23514';

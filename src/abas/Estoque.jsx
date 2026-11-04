@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { DateTime } from 'luxon'
 import { supabase } from '../lib/supabaseClient'
-import { fmtDateTime, getTurnoAtual } from '../lib/utils'
+import { fmtDateTime } from '../lib/utils'
 import { getProductImageCandidates } from '../lib/productImageMap'
+import { calculateFinishedProductStock, getFinishedProductStockKey } from '../lib/finishedProductInventory'
 import Modal from '../components/Modal'
 import '../styles/estoque.css'
 
@@ -68,6 +69,21 @@ const makeId = () => {
     return crypto.randomUUID()
   }
   return `${Date.now()}-${Math.round(Math.random() * 1e9)}`
+}
+
+async function fetchAllRows(queryFactory) {
+  const pageSize = 1000
+  const rows = []
+  let offset = 0
+
+  while (true) {
+    const { data, error: queryError } = await queryFactory().range(offset, offset + pageSize - 1)
+    if (queryError) throw queryError
+    const pageRows = data || []
+    rows.push(...pageRows)
+    if (pageRows.length < pageSize) return rows
+    offset += pageSize
+  }
 }
 
 function sortByFifoDate(a, b) {
@@ -257,7 +273,7 @@ function ProductCellWithHoverImage({
   )
 }
 
-export default function Estoque({ readOnly = false, allowedClient = '', enableProductImagePreview = false }) {
+export default function Estoque({ readOnly = false, allowedClient = '', enableProductImagePreview = false, authUser = null }) {
   const [stockContext, setStockContext] = useState('inputs')
   const [tab, setTab] = useState('inventario')
   const [finishedTab, setFinishedTab] = useState('inventory')
@@ -294,6 +310,16 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
   const [itemStructures, setItemStructures] = useState([])
   const [requisitionManualByCode, setRequisitionManualByCode] = useState({})
   const [finishedScans, setFinishedScans] = useState([])
+  const [finishedInventoryCounts, setFinishedInventoryCounts] = useState([])
+  const [finishedInventoryCountsError, setFinishedInventoryCountsError] = useState('')
+  const [inventoryCaptureDate, setInventoryCaptureDate] = useState(nowBusinessDate())
+  const [inventoryCaptureClient, setInventoryCaptureClient] = useState('')
+  const [inventoryCaptureResponsible, setInventoryCaptureResponsible] = useState(
+    () => normalize(authUser?.user_metadata?.full_name || authUser?.email)
+  )
+  const [inventoryCaptureQtyByCode, setInventoryCaptureQtyByCode] = useState({})
+  const [inventoryCaptureSaving, setInventoryCaptureSaving] = useState(false)
+  const [inventoryCaptureError, setInventoryCaptureError] = useState('')
   const [finishedInvoices, setFinishedInvoices] = useState([])
   const [finishedInvoicesError, setFinishedInvoicesError] = useState('')
   const [invoiceOrders, setInvoiceOrders] = useState([])
@@ -304,18 +330,20 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
   const [salesInvoiceInfo, setSalesInvoiceInfo] = useState('')
   const [finishedScansLoading, setFinishedScansLoading] = useState(false)
   const [finishedScansError, setFinishedScansError] = useState('')
-  const [finishedScanCode, setFinishedScanCode] = useState('')
-  const [finishedScanSubmitting, setFinishedScanSubmitting] = useState(false)
-  const [finishedScanError, setFinishedScanError] = useState('')
-  const [finishedScanInfo, setFinishedScanInfo] = useState('')
-  const [finishedScanConfirm, setFinishedScanConfirm] = useState({
-    open: false,
-    order: null,
-    scanCode: '',
-    boxNumber: null,
-    manualQty: '',
-    error: '',
-  })
+  const [finishedEntrySubmitting, setFinishedEntrySubmitting] = useState(false)
+  const [finishedEntryError, setFinishedEntryError] = useState('')
+  const [finishedEntryInfo, setFinishedEntryInfo] = useState('')
+  const [finishedEntryOpen, setFinishedEntryOpen] = useState(false)
+  const [finishedEntryOrders, setFinishedEntryOrders] = useState([])
+  const [finishedEntryOrdersLoading, setFinishedEntryOrdersLoading] = useState(false)
+  const [finishedEntryOrdersError, setFinishedEntryOrdersError] = useState('')
+  const [finishedEntryOrderId, setFinishedEntryOrderId] = useState('')
+  const [finishedEntryProductionScans, setFinishedEntryProductionScans] = useState([])
+  const [finishedEntryExistingBoxes, setFinishedEntryExistingBoxes] = useState([])
+  const [finishedEntryBoxScans, setFinishedEntryBoxScans] = useState([])
+  const [finishedEntryScanCode, setFinishedEntryScanCode] = useState('')
+  const [finishedEntryResponsible, setFinishedEntryResponsible] = useState('')
+  const [finishedEntryPiecesPerBox, setFinishedEntryPiecesPerBox] = useState('')
   const allowedClientNormalized = useMemo(() => normalizeClientValue(allowedClient), [allowedClient])
   const fetchInvoiceOrders = useCallback(async () => {
     setInvoiceOrdersLoading(true)
@@ -347,6 +375,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
     fetchStockMovements()
     fetchItemStructures()
     fetchFinishedProductScans()
+    fetchFinishedInventoryCounts()
     fetchSalesInvoices()
     fetchInvoiceOrders()
   }, [fetchInvoiceOrders])
@@ -391,9 +420,16 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'production_scans' },
+        { event: '*', schema: 'public', table: 'finished_product_stock_entries' },
         () => {
           fetchFinishedProductScans()
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'finished_product_inventory_counts' },
+        () => {
+          fetchFinishedInventoryCounts()
         }
       )
       .on(
@@ -515,101 +551,113 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
     }
   }
 
-  async function fetchOrdersByIds(orderIds) {
-    const uniqueIds = Array.from(new Set((orderIds || []).map((value) => normalize(value)).filter(Boolean)))
-    if (uniqueIds.length === 0) return {}
-
-    const map = {}
-    const chunkSize = 150
-
-    for (let index = 0; index < uniqueIds.length; index += chunkSize) {
-      const chunk = uniqueIds.slice(index, index + chunkSize)
-      const { data, error: queryError } = await supabase
-        .from('orders')
-        .select('id, code, customer, product, machine_id, boxes, standard, created_at')
-        .in('id', chunk)
-
-      if (queryError) throw queryError
-
-      ;(data || []).forEach((order) => {
-        const key = normalize(order?.id)
-        if (!key || map[key]) return
-        map[key] = order
-      })
-    }
-
-    return map
-  }
-
-  async function fetchLatestOrderByCode(opCode) {
-    const code = normalize(opCode)
-    if (!code) return null
-
-    const { data, error: queryError } = await supabase
-      .from('orders')
-      .select('id, code, customer, product, machine_id, boxes, standard, created_at')
-      .eq('code', code)
-      .order('created_at', { ascending: false })
-      .limit(1)
-
-    if (queryError) throw queryError
-    return Array.isArray(data) && data.length > 0 ? data[0] : null
-  }
-
   async function fetchFinishedProductScans() {
     setFinishedScansLoading(true)
     setFinishedScansError('')
 
     try {
-      const { data, error: queryError } = await supabase
-        .from('production_scans')
-        .select('id, created_at, order_id, op_code, machine_id, shift, scanned_box, qty_pieces, code')
+      const data = await fetchAllRows(() => supabase
+        .from('finished_product_stock_entries')
+        .select('*')
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false }))
 
-      if (queryError) throw queryError
-
-      const rows = data || []
-      const orderMap = await fetchOrdersByIds(rows.map((row) => row?.order_id))
-
-      setFinishedScans(rows.map((row) => {
-        const order = orderMap[normalize(row?.order_id)] || null
-        return {
-          id: row.id,
-          createdAt: row.created_at,
-          orderId: normalize(row?.order_id),
-          opCode: normalize(order?.code || row?.op_code),
-          machineId: normalize(row?.machine_id || order?.machine_id),
-          shift: normalize(row?.shift),
-          scannedBox: Number(row?.scanned_box),
-          qtyPieces: Number(row?.qty_pieces),
-          rawCode: normalize(row?.code),
-          customer: normalize(order?.customer),
-          product: normalize(order?.product),
-          finishedItemCode: extractFinishedCodeFromOrderProduct(order?.product),
-        }
-      }))
+      setFinishedScans(data.map((row) => ({
+        id: row.id,
+        createdAt: row.created_at,
+        orderId: normalize(row.order_id),
+        opCode: normalize(row.op_code),
+        machineId: normalize(row.machine_id),
+        scannedBox: Number(row.scanned_box),
+        qtyPieces: Number(row.qty_pieces),
+        customer: normalize(row.client),
+        product: normalize(row.description),
+        finishedItemCode: normalize(row.item_code),
+        color: normalize(row.color),
+        responsible: normalize(row.responsible),
+      })))
     } catch (err) {
       setFinishedScans([])
-      setFinishedScansError(err?.message || 'Não foi possível carregar as bipagens de produtos acabados.')
+      setFinishedScansError(err?.message || 'Não foi possível carregar as entradas confirmadas de produtos acabados.')
     } finally {
       setFinishedScansLoading(false)
     }
   }
 
-  async function fetchSalesInvoices() {
-    const { data, error: queryError } = await supabase
-      .from('sales_invoices')
-      .select('*')
-      .order('created_at', { ascending: false })
-
-    if (queryError) {
-      setFinishedInvoicesError(queryError.message)
-      setFinishedInvoices([])
-      return
+  async function fetchFinishedInventoryCounts() {
+    try {
+      const data = await fetchAllRows(() => supabase
+        .from('finished_product_inventory_counts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false }))
+      setFinishedInventoryCounts(data)
+      setFinishedInventoryCountsError('')
+    } catch (err) {
+      setFinishedInventoryCountsError(err?.message || 'Não foi possível carregar os inventários de produtos acabados.')
     }
+  }
 
-    setFinishedInvoicesError('')
-    setFinishedInvoices(data || [])
+  async function fetchFinishedEntryOrders() {
+    setFinishedEntryOrdersLoading(true)
+    setFinishedEntryOrdersError('')
+    try {
+      const { data, error: queryError } = await supabase
+        .from('orders')
+        .select('id, code, customer, product, machine_id, boxes, standard, created_at')
+        .order('created_at', { ascending: false })
+        .limit(1000)
+
+      if (queryError) throw queryError
+      setFinishedEntryOrders((data || []).filter((order) => (
+        extractFinishedCodeFromOrderProduct(order?.product).startsWith('5')
+      )))
+    } catch (err) {
+      setFinishedEntryOrdersError(err?.message || 'Não foi possível carregar as O.Ps de produtos acabados.')
+    } finally {
+      setFinishedEntryOrdersLoading(false)
+    }
+  }
+
+  async function fetchFinishedEntryOrderDetails(order) {
+    setFinishedEntryProductionScans([])
+    setFinishedEntryExistingBoxes([])
+    setFinishedEntryBoxScans([])
+    if (!order?.id) return
+
+    try {
+      const [productionRes, entriesRes] = await Promise.all([
+        supabase
+          .from('production_scans')
+          .select('scanned_box, qty_pieces')
+          .eq('order_id', order.id),
+        supabase
+          .from('finished_product_stock_entries')
+          .select('scanned_box')
+          .eq('order_id', order.id),
+      ])
+      if (productionRes.error) throw productionRes.error
+      if (entriesRes.error) throw entriesRes.error
+      setFinishedEntryProductionScans(productionRes.data || [])
+      setFinishedEntryExistingBoxes((entriesRes.data || []).map((row) => Number(row.scanned_box)))
+    } catch (err) {
+      setFinishedEntryOrdersError(err?.message || 'Não foi possível carregar os dados de conferência da O.P.')
+    }
+  }
+
+  async function fetchSalesInvoices() {
+    try {
+      const data = await fetchAllRows(() => supabase
+        .from('sales_invoices')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false }))
+      setFinishedInvoicesError('')
+      setFinishedInvoices(data)
+    } catch (queryError) {
+      setFinishedInvoicesError(queryError?.message || 'Não foi possível carregar as notas faturadas.')
+      setFinishedInvoices([])
+    }
   }
 
   async function handleSalesInvoiceSubmit(event) {
@@ -646,7 +694,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
       return
     }
 
-    const availableStock = Number(finishedStockByCode[normalize(selectedLine.code)] || 0)
+    const availableStock = Number(finishedStockByCode[getFinishedProductStockKey(selectedLine.code, invoiceSelectedOrder?.customer)] || 0)
     if (quantity > availableStock) {
       setSalesInvoiceError(`Estoque insuficiente. Disponível: ${formatQty(availableStock)}.`)
       return
@@ -913,16 +961,16 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
   const finishedInventoryClientOptions = useMemo(() => {
     const set = new Set()
 
-    ;(finishedScans || []).forEach((row) => {
-      const sourceItem = allItemsByCode[normalize(row?.finishedItemCode)]
-      const client = normalize(row?.customer || sourceItem?.cliente || sourceItem?.client)
+    ;(items || []).forEach((item) => {
+      if (!isFinishedProductCode(item?.code)) return
+      const client = normalize(item?.cliente || item?.client)
       if (!client) return
       if (allowedClientNormalized && !matchesAllowedClient(client, allowedClientNormalized)) return
       set.add(client)
     })
 
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'))
-  }, [finishedScans, allItemsByCode, allowedClientNormalized])
+  }, [items, allowedClientNormalized])
 
   useEffect(() => {
     if (!finishedInventoryClientFilter) return
@@ -933,44 +981,13 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
     if (!stillExists) setFinishedInventoryClientFilter('')
   }, [finishedInventoryClientFilter, finishedInventoryClientOptions])
 
-  const finishedScanRows = useMemo(() => {
-    const selectedClientNormalized = allowedClientNormalized
-      ? ''
-      : normalizeClientValue(finishedInventoryClientFilter)
-
-    return (finishedScans || [])
-      .map((row) => {
-        const sourceItem = allItemsByCode[normalize(row?.finishedItemCode)]
-        const client = normalize(row?.customer || sourceItem?.cliente || sourceItem?.client)
-
-        if (allowedClientNormalized && !matchesAllowedClient(client, allowedClientNormalized)) return null
-        if (selectedClientNormalized && !matchesAllowedClient(client, selectedClientNormalized)) return null
-
-        return {
-          ...row,
-          itemDescription: normalize(sourceItem?.description) || normalize(row?.product) || '-',
-          imageUrl: normalize(sourceItem?.image_url),
-          color: normalize(sourceItem?.color),
-          client: client || '-',
-        }
-      })
-      .filter(Boolean)
-  }, [finishedScans, allItemsByCode, allowedClientNormalized, finishedInventoryClientFilter])
-
   const finishedStockByCode = useMemo(() => {
-    const stockByCode = new Map()
-    ;(finishedScans || []).forEach((row) => {
-      const code = normalize(row?.finishedItemCode)
-      if (!code) return
-      stockByCode.set(code, (stockByCode.get(code) || 0) + (Number(row?.qtyPieces) || 0))
+    return calculateFinishedProductStock({
+      entries: finishedScans,
+      counts: finishedInventoryCounts,
+      invoices: finishedInvoices,
     })
-    ;(finishedInvoices || []).forEach((invoice) => {
-      const code = normalize(invoice?.item_code)
-      if (!code) return
-      stockByCode.set(code, (stockByCode.get(code) || 0) - (Number(invoice?.quantity) || 0))
-    })
-    return Object.fromEntries(Array.from(stockByCode.entries()).map(([code, quantity]) => [code, Math.max(0, quantity)]))
-  }, [finishedScans, finishedInvoices])
+  }, [finishedScans, finishedInvoices, finishedInventoryCounts])
 
   const invoiceSelectedOrder = invoiceOrders.find((order) => order.identifier === salesInvoiceForm.identifier)
   const invoiceSelectedLine = invoiceSelectedOrder?.items.find((line) => line.id === salesInvoiceForm.salesOrderItemId)
@@ -979,203 +996,262 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
   ), [finishedInvoices, allowedClientNormalized])
 
   const finishedInventoryRows = useMemo(() => {
-    const grouped = new Map()
-
-    finishedScanRows.forEach((row) => {
-      const key = normalize(row?.finishedItemCode) || `op:${normalize(row?.opCode)}`
-      if (!key) return
-
-      const current = grouped.get(key) || {
-        key,
-        itemCode: normalize(row?.finishedItemCode) || '-',
-        product: row?.itemDescription || normalize(row?.product) || '-',
-        imageUrl: row?.imageUrl,
-        client: row?.client || '-',
-        boxes: 0,
-        pieces: 0,
-        lastEntryAt: row?.createdAt || null,
-        lastOp: row?.opCode || '-',
-      }
-
-      current.boxes += 1
-      current.pieces += Number(row?.qtyPieces) || 0
-
-      const currentLastMs = new Date(current.lastEntryAt || 0).getTime()
-      const nextLastMs = new Date(row?.createdAt || 0).getTime()
-      if (nextLastMs >= currentLastMs) {
-        current.lastEntryAt = row?.createdAt || current.lastEntryAt
-        current.lastOp = row?.opCode || current.lastOp
-      }
-
-      if ((!current.product || current.product === '-') && row?.itemDescription) {
-        current.product = row.itemDescription
-      }
-      if ((!current.client || current.client === '-') && row?.client) {
-        current.client = row.client
-      }
-      if (!current.imageUrl && row?.imageUrl) {
-        current.imageUrl = row.imageUrl
-      }
-
-      grouped.set(key, current)
-    })
-
     const selectedClientNormalized = allowedClientNormalized || normalizeClientValue(finishedInventoryClientFilter)
-    const invoicedByCode = new Map()
-    ;(finishedInvoices || []).forEach((invoice) => {
-      if (selectedClientNormalized && !matchesAllowedClient(invoice?.customer, selectedClientNormalized)) return
-      const code = normalize(invoice?.item_code)
-      if (!code) return
-      invoicedByCode.set(code, (invoicedByCode.get(code) || 0) + (Number(invoice?.quantity) || 0))
+    const latestEntryByCode = new Map()
+    ;(finishedScans || []).forEach((entry) => {
+      const code = normalize(entry?.finishedItemCode)
+      const key = getFinishedProductStockKey(code, entry?.customer)
+      const current = latestEntryByCode.get(key)
+      if (code && (!current || Date.parse(entry.createdAt) > Date.parse(current.createdAt))) {
+        latestEntryByCode.set(key, entry)
+      }
     })
 
-    return Array.from(grouped.values()).map((row) => ({
-      ...row,
-      pieces: Math.max(0, row.pieces - (invoicedByCode.get(row.itemCode) || 0)),
-    })).sort((left, right) => {
-      const leftDate = new Date(left?.lastEntryAt || 0).getTime()
-      const rightDate = new Date(right?.lastEntryAt || 0).getTime()
-      return rightDate - leftDate
-    })
-  }, [finishedScanRows, finishedInvoices, allowedClientNormalized, finishedInventoryClientFilter])
+    return (items || [])
+      .filter((item) => {
+        const code = normalize(item?.code)
+        const client = normalize(item?.cliente || item?.client)
+        return isFinishedProductCode(code)
+          && (!selectedClientNormalized || matchesAllowedClient(client, selectedClientNormalized))
+      })
+      .map((item) => {
+        const itemCode = normalize(item?.code)
+        const client = normalize(item?.cliente || item?.client)
+        const key = getFinishedProductStockKey(itemCode, client)
+        const lastEntry = latestEntryByCode.get(key)
+        return {
+          key,
+          itemCode,
+          product: normalize(item?.description) || '-',
+          color: normalize(item?.color) || '-',
+          imageUrl: normalize(item?.image_url),
+          client: client || '-',
+          pieces: Number(finishedStockByCode[key] || 0),
+          lastEntryAt: lastEntry?.createdAt || null,
+          lastOp: lastEntry?.opCode || '-',
+        }
+      })
+      .sort((left, right) => left.itemCode.localeCompare(right.itemCode, 'pt-BR'))
+  }, [items, finishedScans, finishedStockByCode, allowedClientNormalized, finishedInventoryClientFilter])
+
+  const inventoryCaptureProducts = useMemo(() => (
+    (items || []).filter((item) => (
+      isFinishedProductCode(item?.code)
+      && matchesAllowedClient(item?.cliente || item?.client, normalizeClientValue(inventoryCaptureClient))
+    )).sort((a, b) => normalize(a?.code).localeCompare(normalize(b?.code), 'pt-BR'))
+  ), [items, inventoryCaptureClient])
 
   const finishedInventoryTotals = useMemo(() => {
     return finishedInventoryRows.reduce((acc, row) => {
-      acc.boxes += Number(row?.boxes) || 0
       acc.pieces += Number(row?.pieces) || 0
       return acc
-    }, { boxes: 0, pieces: 0 })
+    }, { pieces: 0 })
   }, [finishedInventoryRows])
 
-  const recentFinishedScanRows = useMemo(
-    () => finishedScanRows.slice(0, 80),
-    [finishedScanRows]
-  )
-
-  async function registerFinishedProductScan({ order, scanCode, boxNumber, qtyPieces }) {
-    const nowBr = DateTime.now().setZone('America/Sao_Paulo')
-    const shift = getTurnoAtual(nowBr)
-
-    const payload = {
-      created_at: nowBr.toUTC().toISO(),
-      machine_id: normalize(order?.machine_id) || null,
-      shift: shift ? String(shift) : '',
-      order_id: order?.id,
-      op_code: normalize(order?.code),
-      scanned_box: boxNumber,
-      qty_pieces: qtyPieces,
-      code: scanCode,
-    }
-
-    const { error: insertError } = await supabase
-      .from('production_scans')
-      .insert([payload])
-
-    if (insertError) throw insertError
-
-    await fetchFinishedProductScans()
+  function openFinishedEntryModal() {
+    if (readOnly) return
+    setFinishedEntryOpen(true)
+    setFinishedEntryOrdersError('')
+    setFinishedEntryError('')
+    setFinishedEntryInfo('')
+    setFinishedEntryOrderId('')
+    setFinishedEntryBoxScans([])
+    setFinishedEntryExistingBoxes([])
+    setFinishedEntryProductionScans([])
+    setFinishedEntryScanCode('')
+    setFinishedEntryPiecesPerBox('')
+    setFinishedEntryResponsible(
+      normalize(authUser?.user_metadata?.full_name || authUser?.email)
+    )
+    fetchFinishedEntryOrders()
   }
 
-  async function submitFinishedScan(scanValue, manualQty = null) {
-    setFinishedScanError('')
-    setFinishedScanInfo('')
-    setFinishedScanSubmitting(true)
-
-    try {
-      const parsedScan = parseScannedBoxLabel(scanValue)
-      if (!parsedScan) {
-        setFinishedScanError('Formato inválido. Use: OS 753 - 001.')
-        return
-      }
-
-      const order = await fetchLatestOrderByCode(parsedScan.opCode)
-      if (!order) {
-        setFinishedScanError(`O.S ${parsedScan.opCode} não encontrada.`)
-        return
-      }
-
-      const orderClient = normalize(order?.customer)
-      if (allowedClientNormalized && !matchesAllowedClient(orderClient, allowedClientNormalized)) {
-        setFinishedScanError('Esta O.S não pertence ao cliente liberado neste acesso.')
-        return
-      }
-
-      const totalBoxes = Number(order?.boxes)
-      if (Number.isFinite(totalBoxes) && totalBoxes > 0) {
-        if (parsedScan.boxNumber < 1 || parsedScan.boxNumber > totalBoxes) {
-          setFinishedScanError(`Caixa fora do intervalo desta O.S. Máximo permitido: ${totalBoxes}.`)
-          return
-        }
-      }
-
-      const { data: duplicateRow, error: duplicateError } = await supabase
-        .from('production_scans')
-        .select('id')
-        .eq('order_id', order.id)
-        .eq('scanned_box', parsedScan.boxNumber)
-        .limit(1)
-        .maybeSingle()
-
-      if (duplicateError) throw duplicateError
-      if (duplicateRow) {
-        setFinishedScanError(`A caixa ${String(parsedScan.boxNumber).padStart(3, '0')} já foi bipada para a O.S ${parsedScan.opCode}.`)
-        return
-      }
-
-      const qtyPiecesPerBox = manualQty || parsePiecesPerBox(order?.standard)
-
-      if (!manualQty && qtyPiecesPerBox <= 0) {
-        setFinishedScanConfirm({
-          open: true,
-          order,
-          scanCode: parsedScan.normalizedCode,
-          boxNumber: parsedScan.boxNumber,
-          manualQty: '',
-          error: '',
-        })
-        return
-      }
-
-      if (!Number.isFinite(qtyPiecesPerBox) || qtyPiecesPerBox <= 0) {
-        setFinishedScanError('Quantidade de peças por caixa inválida para esta bipagem.')
-        return
-      }
-
-      await registerFinishedProductScan({
-        order,
-        scanCode: parsedScan.normalizedCode,
-        boxNumber: parsedScan.boxNumber,
-        qtyPieces: qtyPiecesPerBox,
-      })
-
-      setFinishedScanCode('')
-      setFinishedScanConfirm({ open: false, order: null, scanCode: '', boxNumber: null, manualQty: '', error: '' })
-      setFinishedScanInfo(`Caixa ${String(parsedScan.boxNumber).padStart(3, '0')} da O.S ${parsedScan.opCode} registrada no estoque.`)
-    } catch (err) {
-      setFinishedScanError(err?.message || 'Não foi possível validar a bipagem do produto acabado.')
-    } finally {
-      setFinishedScanSubmitting(false)
-    }
+  function closeFinishedEntryModal() {
+    if (finishedEntrySubmitting) return
+    setFinishedEntryOpen(false)
+    setFinishedEntryError('')
   }
 
-  function handleFinishedScanSubmit(e) {
-    e.preventDefault()
-    submitFinishedScan(finishedScanCode)
+  async function handleFinishedEntryOrderChange(orderId) {
+    setFinishedEntryOrderId(orderId)
+    setFinishedEntryScanCode('')
+    setFinishedEntryError('')
+    setFinishedEntryOrdersError('')
+    const order = finishedEntryOrders.find((row) => row.id === orderId)
+    setFinishedEntryPiecesPerBox(String(parsePiecesPerBox(order?.standard) || ''))
+    await fetchFinishedEntryOrderDetails(order)
   }
 
-  function closeFinishedScanConfirm() {
-    if (finishedScanSubmitting) return
-    setFinishedScanConfirm({ open: false, order: null, scanCode: '', boxNumber: null, manualQty: '', error: '' })
-  }
-
-  async function handleConfirmFinishedScanQty() {
-    const manualQty = parsePiecesPerBox(finishedScanConfirm.manualQty)
-    if (!manualQty) {
-      setFinishedScanConfirm((prev) => ({ ...prev, error: 'Informe a quantidade de peças desta caixa.' }))
+  function handleFinishedEntryScanSubmit(event) {
+    event.preventDefault()
+    setFinishedEntryError('')
+    const order = finishedEntryOrders.find((row) => row.id === finishedEntryOrderId)
+    if (!order) {
+      setFinishedEntryError('Selecione a O.P antes de bipar as caixas.')
       return
     }
 
-    await submitFinishedScan(finishedScanConfirm.scanCode, manualQty)
+    const parsedScan = parseScannedBoxLabel(finishedEntryScanCode)
+    if (!parsedScan) {
+      setFinishedEntryError('Formato inválido. Use: OS 753 - 001.')
+      return
+    }
+    if (normalize(parsedScan.opCode) !== normalize(order.code)) {
+      setFinishedEntryError(`A caixa informada não pertence à O.P ${order.code}.`)
+      return
+    }
+
+    const totalBoxes = Number(order.boxes)
+    if (Number.isFinite(totalBoxes) && totalBoxes > 0
+      && (parsedScan.boxNumber < 1 || parsedScan.boxNumber > totalBoxes)) {
+      setFinishedEntryError(`Caixa fora do intervalo desta O.P. Máximo permitido: ${totalBoxes}.`)
+      return
+    }
+    if (finishedEntryBoxScans.some((scan) => scan.boxNumber === parsedScan.boxNumber)
+      || finishedEntryExistingBoxes.includes(parsedScan.boxNumber)) {
+      setFinishedEntryError(`A caixa ${String(parsedScan.boxNumber).padStart(3, '0')} já foi conferida para o estoque.`)
+      return
+    }
+
+    const qtyPieces = parsePiecesPerBox(finishedEntryPiecesPerBox)
+    if (qtyPieces <= 0) {
+      setFinishedEntryError('Informe a quantidade de peças por caixa para esta conferência.')
+      return
+    }
+
+    setFinishedEntryBoxScans((current) => [
+      ...current,
+      { boxNumber: parsedScan.boxNumber, scanCode: parsedScan.normalizedCode, qtyPieces },
+    ])
+    setFinishedEntryScanCode('')
+  }
+
+  async function confirmFinishedProductEntry() {
+    const order = finishedEntryOrders.find((row) => row.id === finishedEntryOrderId)
+    const responsible = normalize(finishedEntryResponsible)
+    if (!order) {
+      setFinishedEntryError('Selecione a O.P que será conferida.')
+      return
+    }
+    if (!responsible) {
+      setFinishedEntryError('Informe o responsável pela conferência.')
+      return
+    }
+    if (finishedEntryBoxScans.length === 0) {
+      setFinishedEntryError('Bipe novamente ao menos uma caixa para confirmar a entrada.')
+      return
+    }
+
+    const itemCode = extractFinishedCodeFromOrderProduct(order.product)
+    if (!isFinishedProductCode(itemCode)) {
+      setFinishedEntryError('Não foi possível identificar o código do produto acabado desta O.P.')
+      return
+    }
+    const client = normalize(order.customer)
+    if (!client) {
+      setFinishedEntryError('A O.P selecionada não possui cliente cadastrado.')
+      return
+    }
+    const sourceItem = allItemsByCode[itemCode]
+    const totalPieces = finishedEntryBoxScans.reduce((sum, scan) => sum + scan.qtyPieces, 0)
+    const payload = finishedEntryBoxScans.map((scan) => ({
+      order_id: order.id,
+      op_code: normalize(order.code),
+      scanned_box: scan.boxNumber,
+      item_code: itemCode,
+      description: normalize(sourceItem?.description || order.product) || itemCode,
+      color: normalize(sourceItem?.color) || null,
+      client,
+      machine_id: normalize(order.machine_id) || null,
+      qty_pieces: scan.qtyPieces,
+      responsible,
+    }))
+
+    setFinishedEntrySubmitting(true)
+    setFinishedEntryError('')
+    try {
+      const { error: insertError } = await supabase
+        .from('finished_product_stock_entries')
+        .insert(payload)
+      if (insertError) throw insertError
+
+      await fetchFinishedProductScans()
+      setFinishedEntryOpen(false)
+      setFinishedEntryInfo(
+        `Entrada confirmada: ${finishedEntryBoxScans.length} caixa(s), ${formatQty(totalPieces)} peça(s) da O.P ${order.code}.`
+      )
+    } catch (err) {
+      setFinishedEntryError(err?.message || 'Não foi possível confirmar a entrada no estoque.')
+    } finally {
+      setFinishedEntrySubmitting(false)
+    }
+  }
+
+  async function saveFinishedInventory() {
+    setInventoryCaptureError('')
+    const inventoryDate = normalize(inventoryCaptureDate)
+    const client = normalize(inventoryCaptureClient)
+    const responsible = normalize(inventoryCaptureResponsible)
+
+    if (!inventoryDate || !client || !responsible) {
+      setInventoryCaptureError('Informe a data, o cliente e o responsável pelo inventário.')
+      return
+    }
+    if (inventoryCaptureProducts.length === 0) {
+      setInventoryCaptureError('Não há produtos acabados cadastrados para este cliente.')
+      return
+    }
+
+    const rows = []
+    for (const item of inventoryCaptureProducts) {
+      const itemCode = normalize(item.code)
+      const rawQuantity = inventoryCaptureQtyByCode[itemCode]
+      if (rawQuantity == null || normalize(rawQuantity) === '') {
+        setInventoryCaptureError(`Informe a quantidade contada para o item ${itemCode}. Use 0 se não houver saldo.`)
+        return
+      }
+      const quantity = Number(String(rawQuantity).replace(',', '.'))
+      if (!Number.isFinite(quantity) || quantity < 0) {
+        setInventoryCaptureError(`Quantidade inválida para o item ${itemCode}.`)
+        return
+      }
+      rows.push({
+        inventory_date: inventoryDate,
+        client,
+        responsible,
+        item_code: itemCode,
+        description: normalize(item.description || itemCode),
+        color: normalize(item.color) || null,
+        quantity,
+      })
+    }
+
+    const inventoryId = makeId()
+    const createdAt = new Date().toISOString()
+    const rowsWithBatch = rows.map((row) => ({
+      ...row,
+      inventory_id: inventoryId,
+      created_at: createdAt,
+    }))
+
+    setInventoryCaptureSaving(true)
+    try {
+      const { error: insertError } = await supabase
+        .from('finished_product_inventory_counts')
+        .insert(rowsWithBatch)
+      if (insertError) throw insertError
+
+      setInventoryCaptureQtyByCode({})
+      setInventoryCaptureError('')
+      setFinishedInventoryClientFilter(client)
+      setFinishedTab('inventory')
+      setFinishedEntryInfo(`Inventário de ${client} salvo. O saldo foi substituído pelas quantidades contadas.`)
+      await fetchFinishedInventoryCounts()
+    } catch (err) {
+      setInventoryCaptureError(err?.message || 'Não foi possível salvar o inventário.')
+    } finally {
+      setInventoryCaptureSaving(false)
+    }
   }
 
   const requisitionStructureRows = useMemo(() => {
@@ -1826,6 +1902,16 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
               Estoque
             </button>
             <button
+              className={`estoque-tabbtn ${finishedTab === 'physical-inventory' ? 'active' : ''}`}
+              onClick={() => {
+                setFinishedTab('physical-inventory')
+                setInventoryCaptureError('')
+                setFinishedEntryInfo('')
+              }}
+            >
+              Inventário
+            </button>
+            <button
               className={`estoque-tabbtn ${finishedTab === 'invoices' ? 'active' : ''}`}
               onClick={() => {
                 setFinishedTab('invoices')
@@ -1841,43 +1927,27 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
           <div className="estoque-card">
             <div className="estoque-card-head">
               <div>
-                <h3>Entrada por bipagem</h3>
-                <p className="estoque-sub">Leia ou digite o código da caixa para validar a O.S e registrar a entrada no estoque.</p>
+                <h3>Entrada por bipagem com dupla checagem</h3>
+                <p className="estoque-sub">A entrada exige uma nova conferência das caixas e não altera as bipagens nem os dados da produção.</p>
               </div>
             </div>
 
             {!readOnly ? (
-              <form className="estoque-form" onSubmit={handleFinishedScanSubmit}>
-                <div className="estoque-form-grid" style={{ gridTemplateColumns: 'minmax(260px, 380px) auto' }}>
-                  <label>
-                    Código da caixa
-                    <input
-                      value={finishedScanCode}
-                      onChange={(e) => setFinishedScanCode(e.target.value)}
-                      placeholder="Ex.: OS 753 - 001"
-                    />
-                  </label>
-
-                  <div className="estoque-form-actions" style={{ alignItems: 'flex-end' }}>
-                    <button className="btn primary" type="submit" disabled={finishedScanSubmitting}>
-                      {finishedScanSubmitting ? 'Validando…' : 'Validar e bipar'}
-                    </button>
-                  </div>
-                </div>
-              </form>
+              <button className="btn primary" type="button" onClick={openFinishedEntryModal}>
+                Iniciar conferência de entrada
+              </button>
             ) : (
               <div className="estoque-alert">Visualização habilitada. A bipagem de entrada está bloqueada para este perfil.</div>
             )}
 
-            {finishedScanError ? <div className="estoque-alert">{finishedScanError}</div> : null}
-            {finishedScanInfo ? <div className="estoque-alert">{finishedScanInfo}</div> : null}
+            {finishedEntryInfo ? <div className="estoque-alert">{finishedEntryInfo}</div> : null}
           </div>
 
           <div className="estoque-card">
             <div className="estoque-card-head">
               <div>
                 <h3>Estoque de produtos acabados</h3>
-                <p className="estoque-sub">{formatQty(finishedInventoryTotals.boxes)} caixas registradas • {formatQty(finishedInventoryTotals.pieces)} peças disponíveis após faturamentos.</p>
+                <p className="estoque-sub">{formatQty(finishedInventoryTotals.pieces)} peças disponíveis. O saldo considera inventário físico, entradas conferidas e faturamentos; bipagens produtivas não alteram este estoque.</p>
               </div>
 
               <div className="estoque-inventory-controls">
@@ -1899,6 +1969,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
             </div>
 
             {finishedScansError ? <div className="estoque-alert">{finishedScansError}</div> : null}
+            {finishedInventoryCountsError ? <div className="estoque-alert">{finishedInventoryCountsError}</div> : null}
             {finishedInvoicesError ? <div className="estoque-alert">Não foi possível carregar as baixas de notas fiscais: {finishedInvoicesError}</div> : null}
 
             <div className="estoque-table-wrap">
@@ -1907,9 +1978,9 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                   <tr>
                     <th>Cod Item</th>
                     <th>Produto</th>
+                    <th>Cor</th>
                     <th>Cliente</th>
-                    <th>Caixas</th>
-                    <th>Peças</th>
+                    <th>Saldo (peças)</th>
                     <th>Última entrada</th>
                     <th>Última O.S</th>
                   </tr>
@@ -1934,8 +2005,8 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                           enablePreview={enableProductImagePreview}
                         />
                       </td>
+                      <td>{row.color || '-'}</td>
                       <td>{row.client || '-'}</td>
-                      <td>{formatQty(row.boxes)}</td>
                       <td>{formatQty(row.pieces)}</td>
                       <td>{row.lastEntryAt ? fmtDateTime(row.lastEntryAt) : '-'}</td>
                       <td>{row.lastOp || '-'}</td>
@@ -1945,62 +2016,118 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
               </table>
             </div>
           </div>
-
-          <div className="estoque-card">
-            <div className="estoque-card-head">
-              <div>
-                <h3>Últimas bipagens</h3>
-                <p className="estoque-sub">Histórico recente das caixas validadas na entrada do estoque.</p>
-              </div>
-            </div>
-
-            <div className="estoque-table-wrap">
-              <table className="estoque-table">
-                <thead>
-                  <tr>
-                    <th>Data</th>
-                    <th>O.S</th>
-                    <th>Caixa</th>
-                    <th>Cod Item</th>
-                    <th>Produto</th>
-                    <th>Cliente</th>
-                    <th>Peças</th>
-                    <th>Máquina</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentFinishedScanRows.length === 0 && (
-                    <tr>
-                      <td colSpan="8" className="estoque-empty">
-                        {finishedScansLoading ? 'Carregando histórico de bipagens…' : 'Nenhuma bipagem registrada para produtos acabados.'}
-                      </td>
-                    </tr>
-                  )}
-
-                  {recentFinishedScanRows.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.createdAt ? fmtDateTime(row.createdAt) : '-'}</td>
-                      <td>{row.opCode || '-'}</td>
-                      <td>{Number.isFinite(row.scannedBox) ? String(row.scannedBox).padStart(3, '0') : '-'}</td>
-                      <td>{row.finishedItemCode || '-'}</td>
-                      <td>
-                        <ProductCellWithHoverImage
-                          itemCode={row.finishedItemCode}
-                          product={row.itemDescription}
-                          imageUrl={row.imageUrl}
-                          enablePreview={enableProductImagePreview}
-                        />
-                      </td>
-                      <td>{row.client || '-'}</td>
-                      <td>{formatQty(row.qtyPieces)}</td>
-                      <td>{row.machineId || '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
           </>}
+
+          {finishedTab === 'physical-inventory' && (
+            <div className="estoque-card">
+              <div className="estoque-card-head">
+                <div>
+                  <h3>Inventário físico de produtos acabados</h3>
+                  <p className="estoque-sub">Ao salvar, as quantidades contadas substituem o saldo anterior para cada item informado. Novas entradas conferidas e faturamentos posteriores continuam sendo aplicados.</p>
+                </div>
+              </div>
+
+              {!readOnly ? (
+                <>
+                  <div className="estoque-form">
+                    <div className="estoque-form-grid">
+                      <label>
+                        Data
+                        <input
+                          type="date"
+                          value={inventoryCaptureDate}
+                          onChange={(event) => setInventoryCaptureDate(event.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Cliente
+                        <select
+                          value={inventoryCaptureClient}
+                          onChange={(event) => {
+                            setInventoryCaptureClient(event.target.value)
+                            setInventoryCaptureQtyByCode({})
+                          }}
+                        >
+                          <option value="">Selecione o cliente</option>
+                          {finishedInventoryClientOptions.map((client) => (
+                            <option key={client} value={client}>{client}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Responsável
+                        <input
+                          value={inventoryCaptureResponsible}
+                          onChange={(event) => setInventoryCaptureResponsible(event.target.value)}
+                          placeholder="Nome do responsável"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {inventoryCaptureError && <div className="estoque-alert">{inventoryCaptureError}</div>}
+                  {inventoryCaptureClient && (
+                    <>
+                      <div className="estoque-table-wrap">
+                        <table className="estoque-table">
+                          <thead>
+                            <tr>
+                              <th>Código do item</th>
+                              <th>Descrição</th>
+                              <th>Cor</th>
+                              <th>Quantidade contada (peças)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {inventoryCaptureProducts.length === 0 && (
+                              <tr><td colSpan="4" className="estoque-empty">Nenhum produto acabado cadastrado para este cliente.</td></tr>
+                            )}
+                            {inventoryCaptureProducts.map((item) => {
+                              const code = normalize(item.code)
+                              return (
+                                <tr key={item.id || code}>
+                                  <td>{code}</td>
+                                  <td>{item.description || '-'}</td>
+                                  <td>{item.color || '-'}</td>
+                                  <td>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="1"
+                                      value={inventoryCaptureQtyByCode[code] ?? ''}
+                                      onChange={(event) => setInventoryCaptureQtyByCode((current) => ({
+                                        ...current,
+                                        [code]: event.target.value,
+                                      }))}
+                                      placeholder="Informe a contagem"
+                                      aria-label={`Quantidade contada para ${code}`}
+                                      style={{ width: 180 }}
+                                    />
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="estoque-form-actions" style={{ marginTop: 12 }}>
+                        <button
+                          className="btn primary"
+                          type="button"
+                          onClick={saveFinishedInventory}
+                          disabled={inventoryCaptureSaving || inventoryCaptureProducts.length === 0}
+                        >
+                          {inventoryCaptureSaving ? 'Salvando inventário…' : 'Salvar inventário físico'}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <div className="estoque-alert">Visualização habilitada. O lançamento de inventário está bloqueado para este perfil.</div>
+              )}
+            </div>
+          )}
 
           {finishedTab === 'invoices' && (
             <>
@@ -2046,7 +2173,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                           <option value="">Selecione o item</option>
                           {(invoiceSelectedOrder?.items || []).map((line) => {
                             const openBalance = Number(line.quantity) - Number(line.invoiced_quantity || 0)
-                            const availableStock = Number(finishedStockByCode[normalize(line.code)] || 0)
+                            const availableStock = Number(finishedStockByCode[getFinishedProductStockKey(line.code, invoiceSelectedOrder?.customer)] || 0)
                             return (
                               <option key={line.id} value={line.id}>
                                 {line.code} - {line.description} • Pedido: {formatQty(openBalance)} • Estoque: {formatQty(availableStock)}
@@ -2086,7 +2213,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                           step="0.001"
                           max={invoiceSelectedLine ? Math.min(
                             Number(invoiceSelectedLine.quantity) - Number(invoiceSelectedLine.invoiced_quantity || 0),
-                            Number(finishedStockByCode[normalize(invoiceSelectedLine.code)] || 0)
+                            Number(finishedStockByCode[getFinishedProductStockKey(invoiceSelectedLine.code, invoiceSelectedOrder?.customer)] || 0)
                           ) : undefined}
                           value={salesInvoiceForm.quantity}
                           onChange={(event) => setSalesInvoiceForm((current) => ({ ...current, quantity: event.target.value }))}
@@ -2099,7 +2226,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                       <p className="estoque-sub">
                         Saldo do pedido: {formatQty(Number(invoiceSelectedLine.quantity) - Number(invoiceSelectedLine.invoiced_quantity || 0))}
                         {' • '}
-                        Estoque disponível: {formatQty(finishedStockByCode[normalize(invoiceSelectedLine.code)] || 0)}
+                        Estoque disponível: {formatQty(finishedStockByCode[getFinishedProductStockKey(invoiceSelectedLine.code, invoiceSelectedOrder?.customer)] || 0)}
                       </p>
                     )}
                     {salesInvoiceError && <div className="estoque-alert">{salesInvoiceError}</div>}
@@ -2808,37 +2935,155 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
       </Modal>
 
       <Modal
-        open={finishedScanConfirm.open}
-        onClose={closeFinishedScanConfirm}
-        title="Caixa sem padrão definido"
-        closeOnBackdrop={!finishedScanSubmitting}
+        open={finishedEntryOpen}
+        onClose={closeFinishedEntryModal}
+        title="Dupla checagem de entrada de produtos acabados"
+        closeOnBackdrop={!finishedEntrySubmitting}
+        modalClassName="estoque-entry-modal"
       >
-        <div className="estoque-form" style={{ marginBottom: 0, minWidth: 320 }}>
-          <div>
-            A O.S {normalize(finishedScanConfirm?.order?.code) || '-'} não possui padrão de peças por caixa definido.
-            Confirme a bipagem da caixa {Number.isFinite(finishedScanConfirm?.boxNumber) ? String(finishedScanConfirm.boxNumber).padStart(3, '0') : '-'} e informe a quantidade de peças.
+        <div className="estoque-form" style={{ marginBottom: 0 }}>
+          <div className="estoque-form-grid">
+            <label>
+              Selecionar O.P
+              <select
+                value={finishedEntryOrderId}
+                onChange={(event) => handleFinishedEntryOrderChange(event.target.value)}
+                disabled={finishedEntryOrdersLoading || finishedEntrySubmitting}
+              >
+                <option value="">
+                  {finishedEntryOrdersLoading ? 'Carregando O.Ps…' : 'Selecione uma O.P'}
+                </option>
+                {finishedEntryOrders.map((order) => (
+                  <option key={order.id} value={order.id}>
+                    {order.code} · {order.customer || 'Sem cliente'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Responsável pela conferência
+              <input
+                value={finishedEntryResponsible}
+                onChange={(event) => setFinishedEntryResponsible(event.target.value)}
+                placeholder="Nome do responsável"
+                disabled={finishedEntrySubmitting}
+              />
+            </label>
           </div>
 
-          <label>
-            Peças nesta caixa
-            <input
-              type="number"
-              min="1"
-              step="1"
-              value={finishedScanConfirm.manualQty}
-              onChange={(e) => setFinishedScanConfirm((prev) => ({ ...prev, manualQty: e.target.value, error: '' }))}
-              placeholder="Ex.: 120"
-            />
-          </label>
+          {finishedEntryOrdersError && <div className="estoque-alert">{finishedEntryOrdersError}</div>}
+          {finishedEntryError && <div className="estoque-alert">{finishedEntryError}</div>}
 
-          {finishedScanConfirm.error ? <div className="estoque-alert">{finishedScanConfirm.error}</div> : null}
+          {finishedEntryOrderId && (() => {
+            const order = finishedEntryOrders.find((row) => row.id === finishedEntryOrderId)
+            const code = extractFinishedCodeFromOrderProduct(order?.product)
+            const item = allItemsByCode[code]
+            const productionPieces = finishedEntryProductionScans.reduce(
+              (sum, scan) => sum + (Number(scan.qty_pieces) || 0),
+              0
+            )
+            const checkedPieces = finishedEntryBoxScans.reduce((sum, scan) => sum + scan.qtyPieces, 0)
+            return (
+              <>
+                <div className="estoque-entry-order-summary">
+                  <strong>Dados da produção</strong>
+                  <span>O.P: {order?.code || '-'}</span>
+                  <span>Cliente: {order?.customer || '-'}</span>
+                  <span>Item: {code || '-'} · {item?.description || order?.product || '-'}</span>
+                  <span>Cor: {item?.color || '-'}</span>
+                  <span>Máquina: {order?.machine_id || '-'}</span>
+                  <span>Caixas previstas: {formatQty(order?.boxes)}</span>
+                  <span>Bipagens na produção: {finishedEntryProductionScans.length} caixa(s) · {formatQty(productionPieces)} peça(s)</span>
+                  <strong>Conferência atual: {finishedEntryBoxScans.length} caixa(s) · {formatQty(checkedPieces)} peça(s)</strong>
+                </div>
+                {finishedEntryBoxScans.length > 0
+                  && finishedEntryBoxScans.length !== finishedEntryProductionScans.length
+                  && (
+                    <div className="estoque-alert">
+                      A contagem da conferência difere da produção. A entrada usará as {finishedEntryBoxScans.length} caixa(s) re-bipadas.
+                    </div>
+                  )}
+
+                <div className="estoque-form-grid">
+                  <label>
+                    Peças por caixa
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={finishedEntryPiecesPerBox}
+                      onChange={(event) => setFinishedEntryPiecesPerBox(event.target.value)}
+                      disabled={finishedEntrySubmitting}
+                    />
+                  </label>
+                </div>
+
+                <form className="estoque-form" onSubmit={handleFinishedEntryScanSubmit}>
+                  <div className="estoque-form-grid" style={{ gridTemplateColumns: 'minmax(240px, 1fr) auto' }}>
+                    <label>
+                      Bipe novamente cada caixa desta O.P
+                      <input
+                        autoFocus
+                        value={finishedEntryScanCode}
+                        onChange={(event) => setFinishedEntryScanCode(event.target.value)}
+                        placeholder={`Ex.: OS ${order?.code || '753'} - 001`}
+                        disabled={finishedEntrySubmitting}
+                      />
+                    </label>
+                    <div className="estoque-form-actions" style={{ alignItems: 'flex-end' }}>
+                      <button
+                        className="btn ghost"
+                        type="submit"
+                        disabled={finishedEntrySubmitting || !finishedEntryOrderId}
+                      >
+                        Adicionar caixa
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                {finishedEntryBoxScans.length > 0 && (
+                  <div className="estoque-table-wrap">
+                    <table className="estoque-table">
+                      <thead>
+                        <tr><th>Caixa conferida</th><th>Peças</th><th></th></tr>
+                      </thead>
+                      <tbody>
+                        {finishedEntryBoxScans.map((scan) => (
+                          <tr key={scan.boxNumber}>
+                            <td>{scan.scanCode}</td>
+                            <td>{formatQty(scan.qtyPieces)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                onClick={() => setFinishedEntryBoxScans((current) => current.filter((row) => row.boxNumber !== scan.boxNumber))}
+                                disabled={finishedEntrySubmitting}
+                              >
+                                Remover
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )
+          })()}
 
           <div className="estoque-form-actions" style={{ gap: 8 }}>
-            <button className="btn ghost" type="button" onClick={closeFinishedScanConfirm} disabled={finishedScanSubmitting}>
+            <button className="btn ghost" type="button" onClick={closeFinishedEntryModal} disabled={finishedEntrySubmitting}>
               Cancelar
             </button>
-            <button className="btn primary" type="button" onClick={handleConfirmFinishedScanQty} disabled={finishedScanSubmitting}>
-              {finishedScanSubmitting ? 'Confirmando…' : 'Confirmar bipagem'}
+            <button
+              className="btn primary"
+              type="button"
+              onClick={confirmFinishedProductEntry}
+              disabled={finishedEntrySubmitting || finishedEntryBoxScans.length === 0}
+            >
+              {finishedEntrySubmitting ? 'Confirmando…' : 'Confirmar entrada no estoque'}
             </button>
           </div>
         </div>

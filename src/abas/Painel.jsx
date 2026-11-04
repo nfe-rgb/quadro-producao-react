@@ -7,6 +7,12 @@ import { fmtElapsedSince, getOrderStopDisplay, getProductionStartedAt, statusCla
 import "../styles/Barrademeta.css";
 import { DateTime } from "luxon";
 import { supabase } from "../lib/supabaseClient";
+import { fetchProductionTotals } from "../lib/productionTotals";
+import {
+  getApontadasPieces,
+  getProductionOrderKey,
+  mergeRowsById,
+} from "../lib/productionTotalsMath";
 
 function parsePiecesPerBox(val) {
   if (val == null) return 0;
@@ -21,32 +27,6 @@ function extractItemCodeFromOrderProduct(product) {
   if (!product) return null;
   const t = String(product);
   return t.split("-")[0]?.trim() || null;
-}
-
-function mergeRowsById(rows) {
-  const byId = new Map();
-  const withoutId = [];
-
-  for (const row of rows || []) {
-    const rowId = row?.id != null ? String(row.id).trim() : "";
-    if (rowId) byId.set(rowId, row);
-    else withoutId.push(row);
-  }
-
-  return [...byId.values(), ...withoutId];
-}
-
-function normalizeOptionalValue(value) {
-  const normalized = String(value ?? "").trim();
-  return normalized || null;
-}
-
-function getOrderRecordId(order) {
-  return normalizeOptionalValue(order?.source_order_id ?? order?.id ?? order?.order_id);
-}
-
-function getOrderRecordCode(order) {
-  return normalizeOptionalValue(order?.code ?? order?.op_code ?? order?.o?.code ?? order?.ordem?.code);
 }
 
 export default function Painel({
@@ -241,7 +221,7 @@ export default function Painel({
   // localAtivos é o estado usado para render e será atualizado via realtime
   const [localAtivos, setLocalAtivos] = useState(ativosPorMaquina || {});
 
-  // Sincroniza props -> localAtivos, mas preservando scanned_count vindo do realtime (merge)
+  // Sincroniza totais oficiais do hook, inclusive reduções causadas por estornos.
   useEffect(() => {
     const incoming = ativosPorMaquina || {};
     setLocalAtivos((prev) => {
@@ -258,36 +238,26 @@ export default function Painel({
               String(p?.code) === String(inItem?.code) ||
               String(p?.op_code) === String(inItem?.op_code)
           );
-          if (match && typeof match.scanned_count !== "undefined") {
-            const incomingScannedCount = Number(inItem.scanned_count || 0);
-            const previousScannedCount = Number(match.scanned_count || 0);
-            const incomingScannedPieces = Number(inItem.scanned_pieces || 0);
-            const previousScannedPieces = Number(match.scanned_pieces || 0);
-            const incomingManualPieces = Number(inItem.manual_pieces || 0);
-            const previousManualPieces = Number(match.manual_pieces || 0);
-
-            const mergedItem = {
-              ...inItem,
-              scanned_count: Math.max(incomingScannedCount, previousScannedCount),
-              scanned_pieces: Math.max(incomingScannedPieces, previousScannedPieces),
-              manual_pieces: Math.max(incomingManualPieces, previousManualPieces),
-            };
-            return {
-              ...mergedItem,
-              apontadas_pieces: Math.max(
-                Number(inItem.apontadas_pieces || 0),
-                Number(match.apontadas_pieces || 0),
-                Number(computeApontadasPieces(mergedItem) || 0)
-              ) || undefined,
-            };
-          }
-          // normalize scanned_count to number (0 if missing)
           return {
             ...inItem,
-            scanned_count:
-              typeof inItem.scanned_count === "number"
-                ? inItem.scanned_count
-                : Number(inItem.scanned_count || 0),
+            scanned_count: typeof inItem.scanned_count === "number"
+              ? inItem.scanned_count
+              : Number(inItem.scanned_count ?? match?.scanned_count ?? 0),
+            scanned_pieces: typeof inItem.scanned_pieces === "number"
+              ? inItem.scanned_pieces
+              : Number(inItem.scanned_pieces ?? match?.scanned_pieces ?? 0),
+            manual_pieces: typeof inItem.manual_pieces === "number"
+              ? inItem.manual_pieces
+              : Number(inItem.manual_pieces ?? match?.manual_pieces ?? 0),
+            manual_entry_count: Number(inItem.manual_entry_count ?? match?.manual_entry_count ?? 0),
+            apontadas_pieces: inItem.apontadas_pieces
+              ?? getApontadasPieces({
+                ...inItem,
+                scanned_count: Number(inItem.scanned_count ?? match?.scanned_count ?? 0),
+                scanned_pieces: Number(inItem.scanned_pieces ?? match?.scanned_pieces ?? 0),
+                manual_pieces: Number(inItem.manual_pieces ?? match?.manual_pieces ?? 0),
+                manual_entry_count: Number(inItem.manual_entry_count ?? match?.manual_entry_count ?? 0),
+              }, parsePiecesPerBox(inItem?.standard)),
           };
         });
       }
@@ -303,99 +273,13 @@ export default function Painel({
     let active = true;
 
     async function fetchVisibleProductionTotals() {
-      const targetsMap = new Map();
-
-      for (const machineId of MAQUINAS) {
-        const item = (ativosPorMaquina?.[machineId] || [])[0];
-        if (!item) continue;
-
-        const id = getOrderRecordId(item);
-        const code = getOrderRecordCode(item);
-        if (!id && !code) continue;
-
-        targetsMap.set(`${id || ""}|${code || ""}`, { id, code });
-      }
-
-      const targets = Array.from(targetsMap.values());
+      const targets = MAQUINAS
+        .map((machineId) => (ativosPorMaquina?.[machineId] || [])[0])
+        .filter(Boolean);
       if (targets.length === 0) return;
 
-      const orderIds = Array.from(new Set(targets.map((target) => target.id).filter(Boolean)));
-      const opCodes = Array.from(new Set(targets.map((target) => target.code).filter(Boolean)));
-      const emptyRes = { data: [], error: null };
-
       try {
-        const [scansByIdRes, scansByCodeRes, manualByIdRes, manualByCodeRes] = await Promise.all([
-          orderIds.length
-            ? supabase
-                .from("production_scans")
-                .select("id, order_id, op_code, qty_pieces")
-                .in("order_id", orderIds)
-            : Promise.resolve(emptyRes),
-          opCodes.length
-            ? supabase
-                .from("production_scans")
-                .select("id, order_id, op_code, qty_pieces")
-                .in("op_code", opCodes)
-            : Promise.resolve(emptyRes),
-          orderIds.length
-            ? supabase
-                .from("injection_production_entries")
-                .select("id, order_id, order_code, good_qty")
-                .in("order_id", orderIds)
-            : Promise.resolve(emptyRes),
-          opCodes.length
-            ? supabase
-                .from("injection_production_entries")
-                .select("id, order_id, order_code, good_qty")
-                .in("order_code", opCodes)
-            : Promise.resolve(emptyRes),
-        ]);
-
-        const scanErr = scansByIdRes.error || scansByCodeRes.error;
-        const manualErr = manualByIdRes.error || manualByCodeRes.error;
-        if (scanErr) console.warn("Painel: falha ao carregar bipagens visiveis:", scanErr);
-        if (manualErr) console.warn("Painel: falha ao carregar apontamentos visiveis:", manualErr);
-        if (scanErr && manualErr) return;
-
-        const totals = new Map();
-        const ensureTotal = (key) => {
-          if (!totals.has(key)) {
-            totals.set(key, { scannedCount: 0, scannedPieces: 0, manualPieces: 0 });
-          }
-          return totals.get(key);
-        };
-        const matchingTargetKeys = (row) => {
-          const rowOrderId = normalizeOptionalValue(row?.order_id);
-          const rowCode = normalizeOptionalValue(row?.op_code ?? row?.order_code);
-          const keys = new Set();
-
-          for (const [key, target] of targetsMap.entries()) {
-            if ((rowOrderId && target.id === rowOrderId) || (rowCode && target.code === rowCode)) {
-              keys.add(key);
-            }
-          }
-
-          return keys;
-        };
-
-        const scanRows = mergeRowsById([...(scansByIdRes.data || []), ...(scansByCodeRes.data || [])]);
-        for (const row of scanRows) {
-          for (const key of matchingTargetKeys(row)) {
-            const total = ensureTotal(key);
-            const qtyPieces = Number(row?.qty_pieces || 0);
-            total.scannedCount += 1;
-            if (Number.isFinite(qtyPieces) && qtyPieces > 0) total.scannedPieces += qtyPieces;
-          }
-        }
-
-        const manualRows = mergeRowsById([...(manualByIdRes.data || []), ...(manualByCodeRes.data || [])]);
-        for (const row of manualRows) {
-          for (const key of matchingTargetKeys(row)) {
-            const goodQty = Number(row?.good_qty || 0);
-            if (!Number.isFinite(goodQty) || goodQty <= 0) continue;
-            ensureTotal(key).manualPieces += goodQty;
-          }
-        }
+      const totals = await fetchProductionTotals(targets);
 
         if (!active) return;
 
@@ -405,7 +289,7 @@ export default function Painel({
 
           for (const machineId of Object.keys(next)) {
             next[machineId] = (next[machineId] || []).map((item) => {
-              const key = `${getOrderRecordId(item) || ""}|${getOrderRecordCode(item) || ""}`;
+              const key = getProductionOrderKey(item);
               const total = totals.get(key);
               if (!total) return item;
 
@@ -417,11 +301,12 @@ export default function Painel({
                 scanned_count: total.scannedCount,
                 scanned_pieces: fallbackScannedPieces,
                 manual_pieces: total.manualPieces,
+                manual_entry_count: total.manualEntryCount,
               };
 
               return {
                 ...updatedItem,
-                apontadas_pieces: computeApontadasPieces(updatedItem),
+                apontadas_pieces: getApontadasPieces(updatedItem),
               };
             });
           }
@@ -429,28 +314,17 @@ export default function Painel({
           return next;
         });
       } catch (err) {
-        console.warn("Painel: erro ao carregar totais de producao visiveis:", err);
+        console.warn("Painel: falha ao atualizar totais oficiais de producao:", err);
       }
     }
 
     fetchVisibleProductionTotals();
+    const refreshId = setInterval(fetchVisibleProductionTotals, 30000);
     return () => {
       active = false;
+      clearInterval(refreshId);
     };
   }, [ativosPorMaquina]);
-
-  function computeApontadasPieces(item) {
-    const scannedCount = Number(item?.scanned_count || 0);
-    const manualPieces = Number(item?.manual_pieces || 0);
-    const storedScannedPieces = Number(item?.scanned_pieces || 0);
-    const piecesPerBox = parsePiecesPerBox(item?.standard);
-    const scannedPieces = storedScannedPieces > 0
-      ? storedScannedPieces
-      : piecesPerBox > 0
-        ? scannedCount * piecesPerBox
-        : 0;
-    return manualPieces > 0 || scannedPieces > 0 ? manualPieces + scannedPieces : undefined;
-  }
 
   // util helper para testar se um item corresponde a um order_id / code
   function matchesOrder(item, orderIdOrCode) {
@@ -549,7 +423,7 @@ export default function Painel({
                     };
                     return {
                       ...updatedItem,
-                      apontadas_pieces: computeApontadasPieces(updatedItem),
+                      apontadas_pieces: getApontadasPieces(updatedItem, parsePiecesPerBox(updatedItem?.standard)),
                     };
                   }
                   return item;
@@ -569,7 +443,7 @@ export default function Painel({
                       };
                       return {
                         ...updatedItem,
-                        apontadas_pieces: computeApontadasPieces(updatedItem),
+                        apontadas_pieces: getApontadasPieces(updatedItem, parsePiecesPerBox(updatedItem?.standard)),
                       };
                     }
                     return item;

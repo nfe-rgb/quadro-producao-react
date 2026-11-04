@@ -106,7 +106,15 @@ export default function GerenciamentoAvancado() {
     busy: false,
   })
 
-  const [editModal, setEditModal] = useState({ open: false, type: '', id: null, form: {}, busy: false })
+  const [editModal, setEditModal] = useState({
+    open: false,
+    type: '',
+    id: null,
+    form: {},
+    originalForm: {},
+    milestoneTargets: null,
+    busy: false,
+  })
 
   function pushFeedback(msg, type = 'ok') {
     setFeedback({ type, msg })
@@ -392,7 +400,7 @@ export default function GerenciamentoAvancado() {
     pushFeedback('Registro excluído com sucesso.', 'ok')
   }
 
-  function openEditModal(type, row) {
+  async function openEditModal(type, row) {
     if (!row?.id) return
 
     if (type === 'machine_stops') {
@@ -431,6 +439,25 @@ export default function GerenciamentoAvancado() {
     }
 
     if (type === 'order_milestones') {
+      const { data: sessions, error } = await supabase
+        .from('order_machine_sessions')
+        .select('id, started_at, ended_at, end_reason')
+        .eq('order_id', row.id)
+        .order('started_at', { ascending: true })
+
+      if (error) {
+        pushFeedback(formatError(error, 'Não foi possível carregar as sessões desta O.P.'), 'err')
+        return
+      }
+
+      const orderedSessions = sessions || []
+      const interruptedSessions = orderedSessions.filter(
+        (session) => session.ended_at && session.end_reason !== 'FINALIZED'
+      )
+      const finalizedSessions = orderedSessions.filter(
+        (session) => session.ended_at && session.end_reason === 'FINALIZED'
+      )
+      const lastSession = orderedSessions[orderedSessions.length - 1] || null
       setEditModal({
         open: true,
         type,
@@ -442,6 +469,20 @@ export default function GerenciamentoAvancado() {
           interrupted_at: toInputDateTime(row.interrupted_at),
           finalized_at: toInputDateTime(row.finalized_at),
           restarted_at: toInputDateTime(row.restarted_at),
+        },
+        originalForm: {
+          started_at: toInputDateTime(row.started_at),
+          interrupted_at: toInputDateTime(row.interrupted_at),
+          finalized_at: toInputDateTime(row.finalized_at),
+          restarted_at: toInputDateTime(row.restarted_at),
+        },
+        milestoneTargets: {
+          start: orderedSessions[0] || null,
+          interruption: interruptedSessions[interruptedSessions.length - 1] || null,
+          restart: orderedSessions.length > 1 ? lastSession : null,
+          finalization: finalizedSessions[finalizedSessions.length - 1]
+            || (row.finalized ? lastSession : null),
+          activeSession: orderedSessions.find((session) => !session.ended_at) || null,
         },
       })
       return
@@ -550,8 +591,103 @@ export default function GerenciamentoAvancado() {
     }
 
     if (editModal.type === 'order_milestones') {
-      pushFeedback('As correções de início, interrupção, retomada e fim agora devem ser feitas na aba Registro, usando o runtime normalizado.', 'err')
-      setEditModal((prev) => ({ ...prev, busy: false }))
+      const { form, originalForm, milestoneTargets } = editModal
+      const changes = []
+      const addChange = (session, payload, label) => {
+        if (!session?.id) {
+          pushFeedback(`Não há sessão de produção correspondente para editar ${label}.`, 'err')
+          return false
+        }
+        changes.push({ sessionId: session.id, payload, label })
+        return true
+      }
+      const toIso = (value, label) => {
+        const iso = localDateTimeToIso(value)
+        if (value && !iso) {
+          pushFeedback(`Informe uma data e hora válida para ${label}.`, 'err')
+          return false
+        }
+        return iso
+      }
+
+      if (form.started_at !== originalForm.started_at) {
+        const startedAt = toIso(form.started_at, 'o início da O.P.')
+        if (startedAt === false || !startedAt) {
+          if (startedAt !== false) pushFeedback('O início da O.P. não pode ficar vazio.', 'err')
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+        if (!addChange(milestoneTargets?.start, { started_at: startedAt }, 'o início')) {
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+      }
+
+      if (form.interrupted_at !== originalForm.interrupted_at) {
+        const interruptedAt = toIso(form.interrupted_at, 'a interrupção da O.P.')
+        if (interruptedAt === false) {
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+        const interruptionTarget = milestoneTargets?.interruption
+          || (interruptedAt ? milestoneTargets?.activeSession : null)
+        const payload = { ended_at: interruptedAt }
+        if (interruptedAt && !milestoneTargets?.interruption) payload.end_reason = 'INTERRUPTED'
+        if (!addChange(interruptionTarget, payload, 'a interrupção')) {
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+      }
+
+      if (form.restarted_at !== originalForm.restarted_at) {
+        const restartedAt = toIso(form.restarted_at, 'a retomada da O.P.')
+        if (restartedAt === false || !restartedAt) {
+          if (restartedAt !== false) pushFeedback('A retomada da O.P. não pode ficar vazia.', 'err')
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+        if (!addChange(milestoneTargets?.restart, { started_at: restartedAt }, 'a retomada')) {
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+      }
+
+      if (form.finalized_at !== originalForm.finalized_at) {
+        const finalizedAt = toIso(form.finalized_at, 'o fim da O.P.')
+        if (finalizedAt === false || !finalizedAt) {
+          if (finalizedAt !== false) pushFeedback('O fim da O.P. não pode ficar vazio.', 'err')
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+        if (!addChange(milestoneTargets?.finalization, {
+          ended_at: finalizedAt,
+          end_reason: 'FINALIZED',
+        }, 'o fim')) {
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          return
+        }
+      }
+
+      for (const change of changes) {
+        const { error } = await supabase
+          .from('order_machine_sessions')
+          .update(change.payload)
+          .eq('id', change.sessionId)
+
+        if (error) {
+          pushFeedback(
+            `${formatError(error, `Não foi possível atualizar ${change.label}.`)} Se outras alterações já foram salvas, atualize a lista para conferir.`,
+            'err'
+          )
+          setEditModal((prev) => ({ ...prev, busy: false }))
+          await loadOrders()
+          return
+        }
+      }
+
+      setEditModal({ open: false, type: '', id: null, form: {}, originalForm: {}, milestoneTargets: null, busy: false })
+      await loadOrders()
+      pushFeedback(changes.length ? 'Eventos da O.P. atualizados com sucesso.' : 'Nenhuma alteração realizada.', 'ok')
       return
     }
   }
@@ -625,7 +761,7 @@ export default function GerenciamentoAvancado() {
                   <td>{fmtDateTime(row.finalized_at)}</td>
                   <td>{fmtDateTime(row.created_at)}</td>
                   <td className="ga-actions">
-                    <button className="btn" onClick={() => openEditModal('order_milestones', row)}>Ver eventos O.P</button>
+                    <button className="btn" onClick={() => openEditModal('order_milestones', row)}>Editar eventos O.P.</button>
                     <button className="btn" onClick={() => openDeleteModal('orders', row)}>Excluir</button>
                   </td>
                 </tr>
@@ -1031,8 +1167,8 @@ export default function GerenciamentoAvancado() {
 
         {editModal.type === 'order_milestones' && (
           <div className="ga-form-grid">
-            <div className="ga-col-span ga-error">
-              Correções de início, interrupção, retomada e fim foram movidas para a aba Registro. Esta tela agora exibe apenas o resumo normalizado e permanece compatível com a remoção das colunas legadas da tabela orders.
+            <div className="ga-col-span muted">
+              Altere os horários dos eventos da O.P. As alterações são salvas nas sessões de produção.
             </div>
             <label className="label ga-col-span">O.P
               <input className="input" value={editModal.form.code || ''} disabled />
@@ -1043,7 +1179,7 @@ export default function GerenciamentoAvancado() {
                 className="input"
                 type="datetime-local"
                 value={editModal.form.started_at || ''}
-                disabled
+                onChange={(e) => setEditModal((prev) => ({ ...prev, form: { ...prev.form, started_at: e.target.value } }))}
               />
             </label>
 
@@ -1052,7 +1188,7 @@ export default function GerenciamentoAvancado() {
                 className="input"
                 type="datetime-local"
                 value={editModal.form.interrupted_at || ''}
-                disabled
+                onChange={(e) => setEditModal((prev) => ({ ...prev, form: { ...prev.form, interrupted_at: e.target.value } }))}
               />
             </label>
 
@@ -1061,7 +1197,7 @@ export default function GerenciamentoAvancado() {
                 className="input"
                 type="datetime-local"
                 value={editModal.form.restarted_at || ''}
-                disabled
+                onChange={(e) => setEditModal((prev) => ({ ...prev, form: { ...prev.form, restarted_at: e.target.value } }))}
               />
             </label>
 
@@ -1070,7 +1206,7 @@ export default function GerenciamentoAvancado() {
                 className="input"
                 type="datetime-local"
                 value={editModal.form.finalized_at || ''}
-                disabled
+                onChange={(e) => setEditModal((prev) => ({ ...prev, form: { ...prev.form, finalized_at: e.target.value } }))}
               />
             </label>
           </div>
@@ -1078,7 +1214,7 @@ export default function GerenciamentoAvancado() {
 
         <div className="ga-modal-actions">
           <button className="btn" onClick={() => setEditModal({ open: false, type: '', id: null, form: {}, busy: false })} disabled={editModal.busy}>Cancelar</button>
-          <button className="btn primary" onClick={saveEdition} disabled={editModal.busy || editModal.type === 'order_milestones'}>
+          <button className="btn primary" onClick={saveEdition} disabled={editModal.busy}>
             {editModal.busy ? 'Salvando...' : 'Salvar alterações'}
           </button>
         </div>

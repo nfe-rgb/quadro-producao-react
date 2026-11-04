@@ -1,7 +1,7 @@
 // src/App.jsx
 import React, { useEffect, useState } from 'react'
 import { DndContext, useSensor, useSensors, MouseSensor, TouchSensor } from '@dnd-kit/core'
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { MAQUINAS } from './lib/constants'
 import CadastroItens from './abas/CadastroItens'
@@ -14,6 +14,7 @@ import PedidosVenda from './abas/PedidosVenda'
 import Gestao from './abas/Gestao'
 import Rastreio from './abas/Rastreio'
 import PainelTV from './abas/PainelTV'
+import PCP from './abas/PCP'
 import Pet01 from './pages/Pet01'
 import Pet02 from './pages/Pet02'
 import Pet03 from './pages/Pet03'
@@ -70,17 +71,18 @@ export default function App(){
   const [prioritiesLoading, setPrioritiesLoading] = useState(false)
 
   const { authUser, authChecked, isAdmin, accessLevel, isMendes, isStockOnlyAccess } = useAuthAdmin()
+  const hasPcpAccess = String(authUser?.email || '').trim().toLowerCase() === 'nfe@savantiplasticos.com.br'
   const hasEstoqueAccess = !!authUser && (accessLevel === 2 || accessLevel === 3 || isMendes)
   const hasGestaoAccess = !!authUser && !isMendes
   const gestaoTabActive = ['gestao', 'registro', 'apontamento', 'gerencial'].includes(tab)
 
   const {
-    ordens, paradas,
+    ordens, finalizadas, paradas,
     fetchOrdensAbertas,
     criarOrdem, atualizar, enviarParaFila, finalizar, cancelarFinalizacao,
     confirmarInicio, confirmarParada, confirmarRetomada, confirmarBaixaEf, confirmarEncerrarBaixaEf,
     ativosPorMaquina, registroGrupos, lastFinalizadoPorMaquina, onStatusChange
-  } = useOrders()
+  } = useOrders({ actor: authUser?.email })
 
   useEffect(()=>{
      const nowBR = DateTime.now().setZone('America/Sao_Paulo')
@@ -92,6 +94,7 @@ export default function App(){
   }, [finalizando?.id])
 
   const location = useLocation();
+  const navigate = useNavigate()
 
   // Busca prioridades do Supabase
   useEffect(() => {
@@ -423,6 +426,43 @@ export default function App(){
     )
   }
 
+  if (location && String(location.pathname || '').toLowerCase().startsWith('/pcp')) {
+    if (!authChecked) {
+      return <div className="app"><div style={{ padding: 24 }}>Verificando permissões…</div></div>
+    }
+    if (!authUser) {
+      return (
+        <div className="app">
+          <div className="brand-bar">
+            <img src="/Logotipo Savanti.png" alt="Savanti Plásticos" className="brand-logo"
+              onError={(e) => { e.currentTarget.src = '/savanti-logo.png' }} />
+            <div className="brand-titles">
+              <h1 className="brand-title">Área PCP</h1>
+              <div className="brand-sub">Acesso autenticado necessário</div>
+            </div>
+          </div>
+          <Login onAuthenticated={handleLoginSuccess} />
+        </div>
+      )
+    }
+    if (!hasPcpAccess || isMendes || (location.pathname === '/pcp/avisos-tv' && !isAdmin)) {
+      return <div className="app"><div style={{ padding: 24 }}><h2>Acesso Negado</h2><p>Esta página não está disponível para este perfil.</p><button onClick={() => navigate('/')}>Voltar ao sistema</button></div></div>
+    }
+    return (
+      <div className="app">
+        <PCP
+          pathname={location.pathname}
+          ativosPorMaquina={ativosPorMaquina}
+          finalizadas={finalizadas}
+          registroGrupos={registroGrupos}
+          authUser={authUser}
+          isAdmin={isAdmin}
+          onSignOut={handleSignOut}
+        />
+      </div>
+    )
+  }
+
     if (location && location.pathname === '/pet-02') {
     const ativosP2 = ativosPorMaquina['P2'] || []
     return (
@@ -568,6 +608,7 @@ export default function App(){
             <>
               <button className={`tabbtn ${tab==='painel'?'active':''}`} onClick={()=>setTab('painel')}>Painel</button>
               <button className={`tabbtn ${tab==='lista'?'active':''}`} onClick={()=>setTab('lista')}>Lista</button>
+              {hasPcpAccess && <button className="tabbtn" onClick={()=>navigate('/pcp')}>PCP</button>}
               {hasGestaoAccess && (
                 <button className={`tabbtn ${tab==='pedidos'?'active':''}`} onClick={()=>setTab('pedidos')}>Pedidos</button>
               )}
@@ -641,6 +682,7 @@ export default function App(){
           enviarParaFila={enviarParaFila}
           refreshOrdens={fetchOrdensAbertas}
           isAdmin={isAdmin}
+          authUser={authUser}
         />
       )}
 
@@ -664,6 +706,7 @@ export default function App(){
           readOnly={isMendes}
           allowedClient={isMendes ? 'Mendes' : ''}
           enableProductImagePreview={isMendes}
+          authUser={authUser}
         />
       )}
 
@@ -711,4 +754,3 @@ export default function App(){
     </div>
   )
 }
-

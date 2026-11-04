@@ -243,6 +243,25 @@
   font-weight: 700;
 }
 
+.modal.estoque-entry-modal {
+  width: min(900px, 96vw);
+}
+
+.estoque-entry-order-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f7f9fb;
+}
+
+.estoque-entry-order-summary strong:first-child {
+  grid-column: 1 / -1;
+  font-size: 16px;
+}
+
 @media (max-width: 768px) {
   .estoque-title {
     font-size: 20px;
@@ -263,5 +282,9 @@
 
   .estoque-filter-select {
     max-width: 100%;
+  }
+
+  .estoque-entry-order-summary {
+    grid-template-columns: 1fr;
   }
 }

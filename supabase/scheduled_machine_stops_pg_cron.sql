@@ -141,7 +141,7 @@ begin
 
   if v_saturday is not null then
     v_window_start := (v_saturday + time '13:00') at time zone 'America/Sao_Paulo';
-    v_window_end := ((v_saturday + 2) + time '05:00') at time zone 'America/Sao_Paulo';
+    v_window_end := ((v_saturday + 1) + time '23:00') at time zone 'America/Sao_Paulo';
 
     if v_now >= v_window_start and v_now < v_window_end then
       perform public.open_scheduled_machine_stops_snapshot(
@@ -222,16 +222,10 @@ select cron.schedule(
   $$
   select public.open_scheduled_machine_stops_snapshot(
     timezone('America/Sao_Paulo', timezone('utc', now()))::date + time '13:00' at time zone 'America/Sao_Paulo',
-    (timezone('America/Sao_Paulo', timezone('utc', now()))::date + 2 + time '05:00') at time zone 'America/Sao_Paulo',
+    (timezone('America/Sao_Paulo', timezone('utc', now()))::date + 1 + time '23:00') at time zone 'America/Sao_Paulo',
     'Parada programada automática via pg_cron - fim de semana'
   );
   $$
-);
-
-select cron.schedule(
-  'scheduled_machine_stops_close_monday',
-  '0 8 * * 1',
-  $$select public.close_due_scheduled_machine_stops();$$
 );
 
 select public.close_due_scheduled_machine_stops();

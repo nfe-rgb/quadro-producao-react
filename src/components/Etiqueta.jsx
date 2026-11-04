@@ -1,6 +1,6 @@
 // src/components/Etiqueta.jsx
 
-export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPecas, compactPills = false }) {
+export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPecas, compactPills = false, tvLayout = false }) {
   if (!o) return null
 
   const opCode = o.code || o.op_code || o.o?.code || o.ordem?.code
@@ -49,17 +49,18 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
     : null
   const saldoBadge = hasTotalCaixas ? (
     <div className={`etiqueta-saldo ${compactPills ? 'etiqueta-saldo-compact' : ''}`}>
-      <span>Saldo: <strong>{fmtThousands(saldoCaixas)}</strong> Caixas</span>
+      <span>Saldo: <strong>{fmtThousands(saldoCaixas)}</strong> {tvLayout ? 'Volumes' : 'Caixas'}</span>
     </div>
   ) : null
 
   const effectiveLidasCaixas = Number.isFinite(caixasApontadas)
     ? caixasApontadas
     : undefined
-  const effectiveLidasPecas = typeof lidasPecas === 'number' && Number.isFinite(lidasPecas) && lidasPecas > 0
-    ? lidasPecas
-    : Number.isFinite(Number(o?.apontadas_pieces || 0)) && Number(o.apontadas_pieces || 0) > 0
-      ? Number(o.apontadas_pieces)
+  const parsedApontadasPecas = parseNumber(o?.apontadas_pieces)
+  const effectiveLidasPecas = typeof lidasPecas === 'number' && Number.isFinite(lidasPecas)
+    ? Math.max(0, lidasPecas)
+    : Number.isFinite(parsedApontadasPecas)
+      ? Math.max(0, parsedApontadasPecas)
       : undefined
   const lidasPiecesFromBoxes = (typeof effectiveLidasCaixas === 'number' && piecesPerBox > 0)
     ? effectiveLidasCaixas * piecesPerBox
@@ -168,6 +169,45 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
   }
 
   // ===== variante PAINEL =====
+  if (tvLayout) {
+    return (
+      <div className="small etiqueta-layout etiqueta-tv-layout">
+        {interrompida && <div className="badge-interrompida">⚠️ Produção Interrompida</div>}
+        {customer && <div><b>Cliente:</b> {customer}</div>}
+        {o.product && <div><b>Produto:</b> {o.product}</div>}
+        <div className="etiqueta-tv-meta">
+          {o.color && <span><b>Cor:</b> {o.color}</span>}
+          {o.qty && (
+            <span className="etiqueta-qty">
+              <b>Peças apontadas:</b>{' '}
+              {displayLidas != null
+                ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
+                : fmtThousands(o.qty)}
+            </span>
+          )}
+        </div>
+        <div className="etiqueta-tv-progress-row">
+          {hasProgress && (
+            <div className="etiqueta-progress">
+              <div className="etiqueta-progress-track">
+                <div
+                  className="etiqueta-progress-fill"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+              <small>{progressPercent}%</small>
+            </div>
+          )}
+          {saldoBadge}
+        </div>
+        <div className="etiqueta-tv-meta">
+          {volumeDisplay && <span><b>Volumes apontados / previstos:</b> {volumeDisplay}</span>}
+          {o.standard && <span><b>Padrão da embalagem:</b> {fmtThousands(o.standard)}</span>}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       className={`small etiqueta-layout ${weekendClass} ${compactPills ? 'compact-pills-layout' : ''}`}
@@ -188,13 +228,13 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
       )}
       {hasProgress && (
         <div className="etiqueta-progress">
-          <div className="etiqueta-progress-track">
-            <div
-              className="etiqueta-progress-fill"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-          <small>{progressPercent}%</small>
+            <div className="etiqueta-progress-track">
+              <div
+                className="etiqueta-progress-fill"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+            <small>{progressPercent}%</small>
         </div>
       )}
 

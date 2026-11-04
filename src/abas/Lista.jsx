@@ -89,6 +89,7 @@ export default function Lista({
   enviarParaFila,     // agora vamos chamar com { operador, data, hora }
   refreshOrdens,      // opcional
   isAdmin = false,
+  authUser,
 }) {
   const [itemTechByCode, setItemTechByCode] = useState({})
   const [viewMode, setViewMode] = useState('default')
@@ -645,6 +646,7 @@ export default function Lista({
       if (!activeId || !overId || activeId === overId) return
 
       const lista = ativosPorMaquina[machineCode] || []
+      const previousIds = lista.map((item) => String(item.id))
       const fila  = lista.slice(1)
       const activeOrder = lista[0] || null
 
@@ -664,6 +666,17 @@ export default function Lista({
         p_ids: ids,
       })
       if (error) throw error
+      const auditResult = await supabase.rpc('record_production_schedule_reorder', {
+        p_machine: machineCode,
+        p_previous_order_ids: previousIds,
+        p_new_order_ids: ids,
+        p_actor: authUser?.email || 'SISTEMA',
+        p_reason: 'Reordenação manual da fila',
+      })
+      if (auditResult.error) {
+        console.warn('Fila reordenada, mas não foi possível registrar a auditoria do cronograma:', auditResult.error)
+        alert(`A fila foi reordenada, mas a auditoria do cronograma falhou: ${auditResult.error.message}`)
+      }
 
       if (typeof refreshOrdens === 'function') {
         setTimeout(() => refreshOrdens(), 500) // dá tempo do Realtime chegar

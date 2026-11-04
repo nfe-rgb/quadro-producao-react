@@ -152,7 +152,14 @@ function getScheduledStopWindowsForDay(dateInput, { preserveLegacy = true } = {}
   const base = toShiftDateTime(dateInput).startOf('day')
   if (isLegacyPolicy(base, preserveLegacy)) return []
 
-  // A partir da política atual não há parada programada das 22:00 às 05:00.
+  if (base.weekday === 6) {
+    return [{
+      start: base.set({ hour: 13, minute: 0, second: 0, millisecond: 0 }),
+      end: base.plus({ days: 1 }).set({ hour: 23, minute: 0, second: 0, millisecond: 0 }),
+    }]
+  }
+
+  // A política atual mantém a operação noturna em dias úteis.
   return []
 }
 

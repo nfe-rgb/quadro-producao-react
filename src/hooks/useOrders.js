@@ -201,7 +201,7 @@ function compareMachineOrderPriority(left, right) {
 }
 
 function getScheduledStopValidationMessage() {
-  return 'Máquina em parada programada no horário do Brasil. A produção só pode operar de segunda a sexta entre 05:00 e 22:00, e no sábado entre 05:00 e 13:00.'
+  return 'Máquina em parada programada no horário de Brasília. A produção só pode operar de segunda a sexta e no sábado até 13:00, com retomada no domingo às 23:00.'
 }
 
 function isScheduledStopRowActiveNow(stop, nowIso = new Date().toISOString()) {
@@ -257,7 +257,7 @@ function applyPersistedScheduledStopsToOrders(orders, scheduledStops) {
   })
 }
 
-export default function useOrders() {
+export default function useOrders({ actor = null } = {}) {
   const [ordens, setOrdens] = useState(() => loadOrdersFromCache())
   const [finalizadas, setFinalizadas] = useState([])
   const [paradas, setParadas] = useState([])
@@ -859,7 +859,7 @@ export default function useOrders() {
         p_order_id: String(ordemParcial.id),
         p_target_machine: ordemParcial.machine_id,
         p_effective_at: new Date().toISOString(),
-        p_actor: null,
+        p_actor: actor,
         p_insert_at: null,
       })
 
