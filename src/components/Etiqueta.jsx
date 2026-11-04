@@ -178,7 +178,7 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
         {o.color && <div><b>Cor:</b> {o.color}</div>}
         {o.qty && (
           <div className="etiqueta-tv-quantity">
-            <b>Peças apontadas:</b>
+            <b>Pçs:</b>
             <span>
               {displayLidas != null
                 ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
@@ -201,8 +201,8 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
           {saldoBadge}
         </div>
         <div className="etiqueta-tv-meta">
-          {volumeDisplay && <div><b>Volumes apontados / previstos:</b> {volumeDisplay}</div>}
-          {o.standard && <div><b>Padrão da embalagem:</b> {fmtThousands(o.standard)}</div>}
+          {volumeDisplay && <div><b>Volumes:</b> {volumeDisplay}</div>}
+          {o.standard && <div><b>Padrão:</b> {fmtThousands(o.standard)}</div>}
         </div>
       </div>
     )

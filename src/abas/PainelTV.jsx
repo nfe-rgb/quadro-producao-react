@@ -57,8 +57,8 @@ function ItemResumo({ title, ordem, stopReason, productionTotals, isCurrent = fa
           />
         ) : (
           <div className="tv-next-summary">
-            {ordem?.product && <div><b>Produto:</b> {ordem.product}</div>}
-            {ordem?.color && <div><b>Cor:</b> {ordem.color}</div>}
+            {ordem?.product && <div className="tv-next-product"><b>Produto:</b> {ordem.product}</div>}
+            {ordem?.color && <div className="tv-next-color"><b>Cor:</b> {ordem.color}</div>}
           </div>
         )}
 

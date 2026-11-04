@@ -187,16 +187,16 @@
 }
 
 .tv-op-inline {
-  margin: 0 0 3px;
+  margin: 0 0 2px;
   color: #102b4b;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: clamp(11px, 0.88vw, 13px);
   font-weight: 900;
   letter-spacing: 0;
   line-height: 1.12;
 }
 
 .tv-item-wrap--next .tv-op-inline {
-  font-size: clamp(12px, 0.95vw, 15px);
+  font-size: clamp(10px, 0.78vw, 12px);
 }
 
 .tv-item-wrap .etiqueta-tv-layout {
@@ -253,12 +253,27 @@
 .tv-next-summary {
   display: grid;
   align-content: start;
-  gap: clamp(3px, 0.35vh, 7px);
+  gap: 2px;
   min-width: 0;
   color: #203b55;
-  font-size: clamp(12px, 1.15vh, 18px);
-  line-height: 1.16;
+  font-size: clamp(9px, 0.65vw, 11px);
+  line-height: 1.08;
   overflow-wrap: anywhere;
+}
+
+.tv-next-product {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.tv-next-color {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .tv-next-summary b {
