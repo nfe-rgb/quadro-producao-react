@@ -49,7 +49,7 @@
 
 .tv-machine-name {
   color: #102b4b;
-  font-size: clamp(21px, 2.2vh, 34px);
+  font-size: clamp(16px, 1.3vw, 20px);
   font-weight: 900;
   letter-spacing: 0.03em;
 }
@@ -67,20 +67,20 @@
 .tv-column-header .loweff-timer,
 .tv-column-header .semprog-timer {
   margin-left: 0;
-  padding: 3px 6px;
+  padding: 2px 5px;
   border-radius: 5px;
-  font-size: clamp(11px, 1.15vh, 17px);
+  font-size: clamp(9px, 0.65vw, 11px);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .tv-machine-status {
   justify-self: end;
-  padding: 4px 8px;
+  padding: 3px 6px;
   border-radius: 999px;
   background: #eef1f4;
   color: #354859;
-  font-size: clamp(11px, 1.2vh, 17px);
+  font-size: clamp(9px, 0.65vw, 11px);
   font-weight: 800;
   line-height: 1.2;
   white-space: nowrap;
@@ -130,7 +130,7 @@
 
 .tv-item-title {
   color: #344f6d;
-  font-size: clamp(12px, 1.25vh, 18px);
+  font-size: clamp(10px, 0.75vw, 12px);
   font-weight: 900;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -145,8 +145,8 @@
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  overflow: visible;
-  padding: clamp(6px, 0.4vw, 14px) clamp(7px, 0.55vw, 16px);
+  overflow: hidden;
+  padding: clamp(4px, 0.3vw, 8px) clamp(5px, 0.4vw, 10px);
   border: 1px solid #d4dde5;
   border-left: clamp(4px, 0.32vw, 8px) solid #aeb9c2;
   border-radius: 8px;
@@ -187,26 +187,26 @@
 }
 
 .tv-op-inline {
-  margin: 0 0 clamp(4px, 0.35vh, 8px);
+  margin: 0 0 3px;
   color: #102b4b;
-  font-size: clamp(17px, 1.75vh, 28px);
+  font-size: clamp(14px, 1.15vw, 17px);
   font-weight: 900;
   letter-spacing: 0;
   line-height: 1.12;
 }
 
 .tv-item-wrap--next .tv-op-inline {
-  font-size: clamp(15px, 1.55vh, 24px);
+  font-size: clamp(12px, 0.95vw, 15px);
 }
 
 .tv-item-wrap .etiqueta-tv-layout {
   display: flex;
   flex-direction: column;
-  gap: clamp(1px, 0.14vh, 3px);
+  gap: 1px;
   min-width: 0;
   padding: 0;
-  font-size: clamp(11px, 0.7vw, 13px);
-  line-height: 1.08;
+  font-size: clamp(8px, 0.62vw, 10px);
+  line-height: 1.05;
 }
 
 .tv-item-wrap .small.etiqueta-tv-layout > div {
@@ -330,17 +330,17 @@
 }
 
 .tv-item-wrap .small {
-  font-size: clamp(10px, 0.68vw, 12px);
-  line-height: 1.08;
+  font-size: clamp(8px, 0.62vw, 10px);
+  line-height: 1.05;
 }
 
 .tv-item-wrap .stop-reason-below {
-  margin-top: 5px;
-  padding: 4px 7px;
+  margin-top: 3px;
+  padding: 3px 5px;
   border-radius: 4px;
   background: #fff0cb;
   color: #754700;
-  font-size: clamp(11px, 1.1vh, 16px);
+  font-size: clamp(8px, 0.6vw, 10px);
   font-weight: 800;
   line-height: 1.2;
 }
@@ -356,7 +356,7 @@
   justify-content: center;
   gap: 12px;
   color: #526579;
-  font-size: clamp(13px, 1.35vh, 20px);
+  font-size: clamp(10px, 0.8vw, 13px);
   text-align: center;
 }
 
@@ -426,7 +426,7 @@
 
 @media (max-height: 800px) {
   .tv-column-header {
-    padding-block: 4px;
+    padding-block: 3px;
   }
 
   .tv-items-grid {
@@ -434,11 +434,11 @@
   }
 
   .tv-item-wrap .etiqueta-tv-layout {
-    font-size: clamp(11px, 0.7vw, 13px);
+    font-size: clamp(8px, 0.62vw, 10px);
   }
 
   .tv-transition-notice {
-    padding-block: 4px;
+    padding-block: 3px;
   }
 }
 
