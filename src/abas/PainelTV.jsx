@@ -92,10 +92,7 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
   const source = useMemo(() => ativosPorMaquina || {}, [ativosPorMaquina]);
   const [currentTimeMs, setCurrentTimeMs] = useState(() => Date.now());
   const [productionTotals, setProductionTotals] = useState(new Map());
-  const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
-  const [productionDataError, setProductionDataError] = useState("");
   const [notices, setNotices] = useState([]);
-  const [noticeError, setNoticeError] = useState("");
   const noticeChangeCount = useRef(0);
   const [page, setPage] = useState(0);
   const expandedMode = useMemo(
@@ -127,11 +124,8 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
         const totals = await fetchProductionTotals(currentOrders);
         if (!active) return;
         setProductionTotals(totals);
-        setLastUpdatedAt(Date.now());
-        setProductionDataError("");
       } catch (error) {
         console.warn("PainelTV: falha ao atualizar totais oficiais de produção:", error);
-        if (active) setProductionDataError(error?.message || "Falha na consulta de produção");
       }
     }
 
@@ -156,11 +150,9 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
       if (!active || requestChangeCount !== noticeChangeCount.current) return;
       if (error) {
         console.warn("PainelTV: falha ao atualizar avisos:", error);
-        setNoticeError(error.message);
         return;
       }
       setNotices(data || []);
-      setNoticeError("");
     }
 
     const channel = supabase
@@ -180,7 +172,6 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
               : [...current.filter((item) => item.id !== notice.id), notice];
             return next.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
           });
-          setNoticeError("");
         }
       )
       .subscribe((status, error) => {
@@ -189,7 +180,6 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
           refreshNotices();
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           console.warn("PainelTV: falha na assinatura realtime dos avisos:", error || status);
-          setNoticeError(error?.message || status);
         }
       });
 
@@ -204,21 +194,6 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
 
   return (
     <div className={`tv-wrapper${expandedMode ? " tv-wrapper--expanded" : ""}`}>
-      <div className="tv-header">
-        <h1 className="tv-title">Painel Geral de Produção</h1>
-        <div className="tv-header-meta">
-          <span>{expandedMode ? `VISÃO AMPLIADA · ${page + 1}/2` : "VISÃO TV"}</span>
-          <span className={productionDataError ? "tv-refresh-status is-stale" : "tv-refresh-status"}>
-            {productionDataError
-              ? `Dados desatualizados${lastUpdatedAt ? ` · último sucesso ${new Date(lastUpdatedAt).toLocaleTimeString("pt-BR")}` : ""}`
-              : lastUpdatedAt
-                ? `Atualizado ${new Date(lastUpdatedAt).toLocaleTimeString("pt-BR")}`
-                : "Atualizando dados…"}
-          </span>
-          {noticeError && <span className="tv-refresh-status is-stale">Avisos desatualizados</span>}
-        </div>
-      </div>
-
       <div className="tv-board">
         {visibleMachines.map((machineId) => {
           const lista = source[machineId] || [];
