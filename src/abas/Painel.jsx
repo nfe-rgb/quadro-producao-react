@@ -23,6 +23,14 @@ function parsePiecesPerBox(val) {
   return parseInt(digitsOnly, 10);
 }
 
+function sumScannedPieces(scanRows, standard) {
+  const piecesPerBox = parsePiecesPerBox(standard);
+  return scanRows.reduce((sum, row) => {
+    const pieces = Number(row?.qty_pieces ?? 0);
+    return sum + (Number.isFinite(pieces) && pieces > 0 ? pieces : piecesPerBox);
+  }, 0);
+}
+
 function extractItemCodeFromOrderProduct(product) {
   if (!product) return null;
   const t = String(product);
@@ -220,6 +228,7 @@ export default function Painel({
 
   // localAtivos é o estado usado para render e será atualizado via realtime
   const [localAtivos, setLocalAtivos] = useState(ativosPorMaquina || {});
+  const [productionTotalsByOrder, setProductionTotalsByOrder] = useState({});
 
   // Sincroniza totais oficiais do hook, inclusive reduções causadas por estornos.
   useEffect(() => {
@@ -279,9 +288,23 @@ export default function Painel({
       if (targets.length === 0) return;
 
       try {
-      const totals = await fetchProductionTotals(targets);
+        const totals = await fetchProductionTotals(targets);
 
         if (!active) return;
+
+        setProductionTotalsByOrder((previous) => {
+          const next = { ...previous };
+          for (const item of targets) {
+            const key = getProductionOrderKey(item);
+            const total = totals.get(key);
+            if (total) {
+              next[key] = { total, error: false };
+            } else if (!next[key]?.total) {
+              next[key] = { total: null, error: true };
+            }
+          }
+          return next;
+        });
 
         setLocalAtivos((prev) => {
           if (!prev) return prev;
@@ -315,6 +338,15 @@ export default function Painel({
         });
       } catch (err) {
         console.warn("Painel: falha ao atualizar totais oficiais de producao:", err);
+        if (!active) return;
+        setProductionTotalsByOrder((previous) => {
+          const next = { ...previous };
+          for (const item of targets) {
+            const key = getProductionOrderKey(item);
+            if (!next[key]?.total) next[key] = { total: null, error: true };
+          }
+          return next;
+        });
       }
     }
 
@@ -365,7 +397,7 @@ export default function Painel({
 
             // obtém contagem de caixas e peças atuais de production_scans para essa O.P.
             let scannedCount = 0;
-            let scanPieces = 0;
+            let scanRows = [];
             try {
               const [scanByIdRes, scanByCodeRes] = await Promise.all([
                 scanOrderId != null
@@ -383,14 +415,10 @@ export default function Painel({
               ]);
 
               const scanErr = scanByIdRes.error || scanByCodeRes.error;
-              const scanRows = mergeRowsById([...(scanByIdRes.data || []), ...(scanByCodeRes.data || [])]);
 
-              if (!scanErr && Array.isArray(scanRows)) {
+              if (!scanErr) {
+                scanRows = mergeRowsById([...(scanByIdRes.data || []), ...(scanByCodeRes.data || [])]);
                 scannedCount = scanRows.length;
-                scanPieces = scanRows.reduce((sum, row) => {
-                  const pieces = Number(row?.qty_pieces ?? 0);
-                  return sum + (Number.isFinite(pieces) && pieces > 0 ? pieces : 0);
-                }, 0);
               } else if (scanErr) {
                 console.warn("Painel: falha ao carregar production_scans para O.P.:", scanErr);
               }
@@ -419,7 +447,9 @@ export default function Painel({
                     const updatedItem = {
                       ...item,
                       scanned_count: scannedCount,
-                      scanned_pieces: scanPieces > 0 ? scanPieces : item.scanned_pieces,
+                      scanned_pieces: scanRows.length > 0
+                        ? sumScannedPieces(scanRows, item?.standard)
+                        : item.scanned_pieces,
                     };
                     return {
                       ...updatedItem,
@@ -439,7 +469,9 @@ export default function Painel({
                       const updatedItem = {
                         ...item,
                         scanned_count: scannedCount,
-                        scanned_pieces: scanPieces > 0 ? scanPieces : item.scanned_pieces,
+                        scanned_pieces: scanRows.length > 0
+                          ? sumScannedPieces(scanRows, item?.standard)
+                          : item.scanned_pieces,
                       };
                       return {
                         ...updatedItem,
@@ -536,11 +568,24 @@ export default function Painel({
             ativa && String(ativa.status || '').toUpperCase() !== 'AGUARDANDO' && !ativa.active_session_id
           );
 
-          // lidas / saldo: scanned_count agora pode vir do fetch inicial ou do realtime
-          const lidas = Number(ativa?.scanned_count || 0);
-          const lidasPecas = Number(ativa?.apontadas_pieces || 0) > 0
-            ? Number(ativa?.apontadas_pieces)
-            : (Number(ativa?.manual_pieces || 0) + Number(ativa?.scanned_pieces || 0)) || undefined
+          const productionState = ativa
+            ? productionTotalsByOrder[getProductionOrderKey(ativa)]
+            : null;
+          const productionLoading = Boolean(ativa) && !productionState;
+          const productionLoadError = Boolean(productionState?.error && !productionState.total);
+          const productionTotal = productionState?.total;
+          const lidas = productionTotal
+            ? productionTotal.scannedCount
+            : productionLoading || productionLoadError
+              ? 0
+              : Number(ativa?.scanned_count || 0);
+          const lidasPecas = productionTotal
+            ? getApontadasPieces(productionTotal, parsePiecesPerBox(ativa?.standard))
+            : productionLoading || productionLoadError
+              ? undefined
+              : Number(ativa?.apontadas_pieces || 0) > 0
+                ? Number(ativa?.apontadas_pieces)
+                : (Number(ativa?.manual_pieces || 0) + Number(ativa?.scanned_pieces || 0)) || undefined;
           const saldo = ativa ? Math.max(0, (Number(ativa.boxes) || 0) - lidas) : 0;
 
           const priorityValue = machinePriorities?.[m];
@@ -594,6 +639,8 @@ export default function Painel({
                       lidasCaixas={lidas}
                       lidasPecas={lidasPecas}
                       saldoCaixas={saldo}
+                      productionLoading={productionLoading}
+                      productionLoadError={productionLoadError}
                       paradaReason={openStop?.reason}
                       paradaNotes={openStop?.notes}
                     />

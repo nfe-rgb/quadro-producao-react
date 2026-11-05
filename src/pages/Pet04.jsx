@@ -26,6 +26,8 @@ export default function Pet04({
   const [ativa, setAtiva] = useState(null);
   const [proximo, setProximo] = useState(null);
   const [scans, setScans] = useState([]);
+  const [scansOrderId, setScansOrderId] = useState(null);
+  const [scansStatus, setScansStatus] = useState("idle");
 
   const [refugoForm, setRefugoForm] = useState({ operador: "", turno: "", quantidade: "", motivo: REFUGO_MOTIVOS[0] || "",});
 
@@ -50,6 +52,8 @@ export default function Pet04({
   const lastKeyTimeRef = useRef(0);
   const refugoSavingRef = useRef(false);
   const responsavelSavingRef = useRef(false);
+  const scansOrderIdRef = useRef(null);
+  const scansLoadRequestRef = useRef(0);
 
   // Atualiza ativa/proximo sempre que ativos mudam (somente P4)
   useEffect(() => {
@@ -59,21 +63,46 @@ export default function Pet04({
   }, [ativosP4]);
 
   // carrega scans existentes da ordem ativa
-  async function loadScans(id) {
+  async function loadScans(id, preserveCurrent = false) {
+    const requestId = ++scansLoadRequestRef.current;
     if (!id) {
       setScans([]);
+      setScansOrderId(null);
+      setScansStatus("idle");
+      scansOrderIdRef.current = null;
       return;
     }
-    const { data } = await supabase
-      .from("production_scans")
-      .select("*")
-      .eq("order_id", id)
-      .order("scanned_box", { ascending: true });
-    setScans(data || []);
-  }
-  useEffect(() => { if (ativa?.id) loadScans(ativa.id); }, [ativa?.id]);
+    const normalizedId = String(id);
+    const sameOrder = scansOrderIdRef.current === normalizedId;
+    scansOrderIdRef.current = normalizedId;
+    setScansOrderId(normalizedId);
+    if (!sameOrder) setScans([]);
+    setScansStatus(sameOrder && preserveCurrent ? "refreshing" : "loading");
 
-  const lidas = scans.length;
+    try {
+      const { data, error } = await supabase
+        .from("production_scans")
+        .select("*")
+        .eq("order_id", id)
+        .order("scanned_box", { ascending: true });
+      if (error) throw error;
+      if (requestId !== scansLoadRequestRef.current) return;
+      setScans(data || []);
+      setScansStatus("loaded");
+    } catch (error) {
+      if (requestId !== scansLoadRequestRef.current) return;
+      console.error("Erro ao carregar bipagens da ordem:", error);
+      setScansStatus("error");
+    }
+  }
+  useEffect(() => { loadScans(ativa?.id); }, [ativa?.id]);
+
+  const scansLoading = Boolean(ativa?.id)
+    && (scansOrderId !== String(ativa.id) || scansStatus === "loading" || scansStatus === "idle");
+  const scansLoadError = Boolean(ativa?.id)
+    && scansOrderId === String(ativa.id)
+    && scansStatus === "error";
+  const lidas = scansOrderId === String(ativa?.id) ? scans.length : 0;
   const saldo = ativa ? Math.max(0, Number(ativa.boxes) - lidas) : 0;
 
     // cronômetros
@@ -151,6 +180,14 @@ export default function Pet04({
     if (!digitsOnly) return 0;
     return parseInt(digitsOnly, 10);
   }, []);
+
+  const piecesPerBox = ativa ? parsePiecesPerBox(ativa.standard) : 0;
+  const scannedPieces = lidas > 0 && piecesPerBox > 0
+    ? lidas * piecesPerBox
+    : Number(ativa?.scanned_pieces || 0);
+  const lidasPecas = ativa
+    ? (scannedPieces + Number(ativa.manual_pieces || 0)) || undefined
+    : undefined;
 
   const resolveCurrentShiftWindow = useCallback(() => {
     const nowBr = DateTime.now().setZone("America/Sao_Paulo");
@@ -487,7 +524,7 @@ async function biparWithCode(code) {
 
   // Atualiza UI
   if (ativa?.id && String(ativa.id) === String(ordemAlvo.id)) {
-    await loadScans(ordemAlvo.id);
+    await loadScans(ordemAlvo.id, true);
   }
   showToast(`Caixa ${String(caixa).padStart(3, "0")} registrada • Turno ${turnoCalc}`, "ok");
 
@@ -677,7 +714,7 @@ if (typeof window !== "undefined") {
         </div>
 
         <div className={statusClass(ativa?.status)}>
-          <Etiqueta o={ativa} variant="pet01" saldoCaixas={saldo} lidasCaixas={lidas} lidasPecas={ativa?.apontadas_pieces} />
+          <Etiqueta o={ativa} variant="pet01" saldoCaixas={saldo} lidasCaixas={lidas} lidasPecas={lidasPecas} productionLoading={scansLoading} productionLoadError={scansLoadError} />
                             {ativa?.status === "PARADA" && stopReason && (
                   <div className="stop-reason-below-P4">{stopReason}</div>
                   )}

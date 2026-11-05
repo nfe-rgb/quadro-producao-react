@@ -38,12 +38,21 @@ export function mergeRowsById(rows) {
   return [...byId.values(), ...withoutId]
 }
 
+function parsePiecesPerBox(value) {
+  if (value == null) return 0
+  const digits = String(value).replace(/[^0-9]/g, '')
+  return digits ? Number(digits) : 0
+}
+
 export function aggregateProductionRows(orders, scanRows, manualRows) {
   const targets = getProductionOrderTargets(orders)
   const totals = new Map(targets.map(([key]) => [
     key,
     { scannedCount: 0, scannedPieces: 0, manualPieces: 0, manualEntryCount: 0 },
   ]))
+  const piecesPerBoxByKey = new Map(
+    (orders || []).map((order) => [getProductionOrderKey(order), parsePiecesPerBox(order?.standard)])
+  )
   const orderKeysById = new Map()
   const orderKeysByCode = new Map()
 
@@ -66,10 +75,13 @@ export function aggregateProductionRows(orders, scanRows, manualRows) {
   }
 
   for (const row of mergeRowsById(scanRows)) {
-    const pieces = Number(row?.qty_pieces ?? 0)
+    const recordedPieces = Number(row?.qty_pieces ?? 0)
     for (const key of matchingKeys(row, 'op_code')) {
       const total = totals.get(key)
       total.scannedCount += 1
+      const pieces = Number.isFinite(recordedPieces) && recordedPieces > 0
+        ? recordedPieces
+        : piecesPerBoxByKey.get(key) || 0
       if (Number.isFinite(pieces) && pieces > 0) total.scannedPieces += pieces
     }
   }

@@ -1,6 +1,6 @@
 // src/components/Etiqueta.jsx
 
-export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPecas, compactPills = false, tvLayout = false }) {
+export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPecas, compactPills = false, tvLayout = false, productionLoading = false, productionLoadError = false }) {
   if (!o) return null
 
   const opCode = o.code || o.op_code || o.o?.code || o.ordem?.code
@@ -34,6 +34,7 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
 
   const totalQty = parseNumber(o.qty)
   const totalCaixas = parseNumber(o.boxes)
+  const productionCountLabel = productionLoadError ? 'Indisponível' : 'Carregando…'
   const piecesPerBox = parsePiecesPerBox(o.standard)
   const parsedLidasCaixas = parseNumber(lidasCaixas)
   const parsedScannedCount = parseNumber(o?.scanned_count)
@@ -49,7 +50,11 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
     : null
   const saldoBadge = hasTotalCaixas ? (
     <div className={`etiqueta-saldo ${compactPills ? 'etiqueta-saldo-compact' : ''}`}>
-      <span>Saldo: <strong>{fmtThousands(saldoCaixas)}</strong> {tvLayout ? 'Volumes' : 'Caixas'}</span>
+      <span>
+        Saldo:{' '}
+        <strong>{productionLoading || productionLoadError ? productionCountLabel : fmtThousands(saldoCaixas)}</strong>{' '}
+        {tvLayout ? 'Volumes' : 'Caixas'}
+      </span>
     </div>
   ) : null
 
@@ -94,7 +99,9 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
           {o.qty && (
             <div className="etiqueta-qty">
               <b>Qtd:</b>{' '}
-              {displayLidas != null
+              {productionLoading || productionLoadError
+                ? `${productionCountLabel}/${fmtThousands(o.qty)}`
+                : displayLidas != null
                 ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
                 : fmtThousands(o.qty)}
             </div>
@@ -133,12 +140,14 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
       {o.qty && (
         <div className="etiqueta-qty">
           <b>Qtd:</b>{' '}
-          {displayLidas != null
+          {productionLoading || productionLoadError
+            ? `${productionCountLabel}/${fmtThousands(o.qty)}`
+            : displayLidas != null
             ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
             : fmtThousands(o.qty)}
         </div>
       )}
-      {hasProgress && (
+      {hasProgress && !productionLoading && !productionLoadError && (
         <div className="etiqueta-progress">
           <div className="etiqueta-progress-track">
             <div
@@ -150,7 +159,14 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
         </div>
       )}
 
-      {volumeDisplay && <div><b>Volumes:</b> {volumeDisplay}</div>}
+      {volumeDisplay && (
+        <div>
+          <b>Volumes:</b>{' '}
+          {productionLoading || productionLoadError
+            ? `${productionCountLabel}/${fmtThousands(totalCaixas)}`
+            : volumeDisplay}
+        </div>
+      )}
 
       {o.standard && <div><b>Padrão:</b> {fmtThousands(o.standard)}</div>}
       {o.due_date && <div><b>Prazo:</b> {fmtDate(o.due_date)}</div>}
@@ -221,12 +237,14 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
       {o.qty && (
         <div className="etiqueta-qty">
           <b>Qtd:</b>{' '}
-          {displayLidas != null
+          {productionLoading || productionLoadError
+            ? `${productionCountLabel}/${fmtThousands(o.qty)}`
+            : displayLidas != null
             ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
             : fmtThousands(o.qty)}
         </div>
       )}
-      {hasProgress && (
+      {hasProgress && !productionLoading && !productionLoadError && (
         <div className="etiqueta-progress">
             <div className="etiqueta-progress-track">
               <div
@@ -238,7 +256,14 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
         </div>
       )}
 
-      {volumeDisplay && <div><b>Volumes:</b> {volumeDisplay}</div>}
+      {volumeDisplay && (
+        <div>
+          <b>Volumes:</b>{' '}
+          {productionLoading || productionLoadError
+            ? `${productionCountLabel}/${fmtThousands(totalCaixas)}`
+            : volumeDisplay}
+        </div>
+      )}
 
       {o.standard && <div><b>Padrão:</b> {fmtThousands(o.standard)}</div>}
       {o.due_date && <div><b>Prazo:</b> {fmtDate(o.due_date)}</div>}

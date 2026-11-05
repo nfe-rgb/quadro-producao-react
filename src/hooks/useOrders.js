@@ -76,7 +76,7 @@ function buildProductionTotalsByOrder(orders, rows, valueField) {
       codeMatches.push(id)
       ordersByCode.set(code, codeMatches)
     }
-    ordersById.set(id, id)
+    ordersById.set(id, order)
   }
 
   for (const row of rows || []) {
@@ -92,10 +92,12 @@ function buildProductionTotalsByOrder(orders, rows, valueField) {
     }
     if (matchingOrderIds.size === 0) continue
 
-    const value = valueField ? Number(row?.[valueField] ?? 0) : 1
-    if (!Number.isFinite(value) || value <= 0) continue
-
     for (const id of matchingOrderIds) {
+      let value = valueField ? Number(row?.[valueField] ?? 0) : 1
+      if (valueField === 'qty_pieces' && (!Number.isFinite(value) || value <= 0)) {
+        value = parsePiecesPerBox(ordersById.get(id)?.standard)
+      }
+      if (!Number.isFinite(value) || value <= 0) continue
       totals[id] = (totals[id] || 0) + value
     }
   }
@@ -271,6 +273,7 @@ export default function useOrders({ actor = null } = {}) {
   const scheduledStopsFallbackWarnedRef = useRef(false)
   const runtimeRefreshPromiseRef = useRef(null)
   const runtimeRefreshQueuedRef = useRef(false)
+  const runtimeSnapshotVersionRef = useRef(0)
 
   const fetchScanCounts = useCallback(async (orders) => {
     if (!Array.isArray(orders) || orders.length === 0) return { scanCounts: {}, scanPieces: {}, manualCounts: {} }
@@ -349,6 +352,7 @@ export default function useOrders({ actor = null } = {}) {
 
   // ATENÇÃO: Este método faz várias queries grandes. Considere cachear resultados e aumentar intervalos de atualização!
   const fetchRuntimeSnapshot = useCallback(async () => {
+    const snapshotVersion = ++runtimeSnapshotVersionRef.current
     let openRes
     let finalizedRes
     let runtimeViewMissing = runtimeViewAvailability === 'missing'
@@ -649,6 +653,8 @@ export default function useOrders({ actor = null } = {}) {
       ? !baseSnapshot?.finalizedRes?.error
       : !finalizedRes?.error
 
+    if (snapshotVersion !== runtimeSnapshotVersionRef.current) return
+
     if (canPersistOpenOrders) {
       setOrdens(normalizedOpenOrders)
       saveOrdersToCache(normalizedOpenOrders)
@@ -697,13 +703,8 @@ export default function useOrders({ actor = null } = {}) {
   }
 
   useEffect(() => {
-    const cached = loadOrdersFromCache();
-    if (cached.length > 0) {
-      setOrdens(cached)
-    }
-
-    fetchRuntimeSnapshot().catch(() => {
-      if (cached.length > 0) setOrdens(cached)
+    fetchRuntimeSnapshot().catch((error) => {
+      console.warn('Falha ao carregar o snapshot inicial das ordens:', error)
     })
 
     const trackedTables = ['orders', 'order_machine_sessions', 'machine_stops', 'low_efficiency_logs', 'injection_production_entries']
