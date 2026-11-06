@@ -81,7 +81,7 @@ export default function App(){
     fetchOrdensAbertas,
     criarOrdem, atualizar, enviarParaFila, finalizar, cancelarFinalizacao,
     confirmarInicio, confirmarParada, confirmarRetomada, confirmarBaixaEf, confirmarEncerrarBaixaEf,
-    ativosPorMaquina, registroGrupos, lastFinalizadoPorMaquina, onStatusChange
+    ativosPorMaquina, registroGrupos, lastFinalizadoPorMaquina, onStatusChange, scheduleRuntimeRefresh
   } = useOrders({ actor: authUser?.email })
 
   useEffect(()=>{
@@ -95,6 +95,13 @@ export default function App(){
 
   const location = useLocation();
   const navigate = useNavigate()
+
+  useEffect(() => {
+    if (String(location.pathname || '').toLowerCase() !== '/tv') return undefined
+
+    const intervalId = setInterval(scheduleRuntimeRefresh, 10000)
+    return () => clearInterval(intervalId)
+  }, [location.pathname, scheduleRuntimeRefresh])
 
   // Busca prioridades do Supabase
   useEffect(() => {

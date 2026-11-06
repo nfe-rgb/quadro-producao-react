@@ -1227,6 +1227,7 @@ export default function useOrders({ actor = null } = {}) {
     fetchOrdensAbertas,
     fetchOrdensFinalizadas,
     fetchParadas,
+    scheduleRuntimeRefresh,
     criarOrdem,
     atualizar,
     enviarParaFila,
