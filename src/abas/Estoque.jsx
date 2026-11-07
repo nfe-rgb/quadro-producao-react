@@ -285,6 +285,8 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
   const [showPurchaseForm, setShowPurchaseForm] = useState(false)
   const [purchaseEntryMode, setPurchaseEntryMode] = useState('nf')
   const [purchaseForm, setPurchaseForm] = useState(emptyPurchaseForm)
+  const [editingPurchaseId, setEditingPurchaseId] = useState(null)
+  const [purchaseSaving, setPurchaseSaving] = useState(false)
   const [manualInventoryModalOpen, setManualInventoryModalOpen] = useState(false)
   const [manualInventoryDate, setManualInventoryDate] = useState(nowIsoDate())
   const [manualInventoryQtyByCode, setManualInventoryQtyByCode] = useState({})
@@ -902,6 +904,10 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
       .slice(0, 30),
     [purchases, allowedClientNormalized]
   )
+  const purchaseById = useMemo(
+    () => new Map((purchases || []).map((row) => [normalize(row?.id), row])),
+    [purchases]
+  )
 
   const latestUnitValueByItemCode = useMemo(() => {
     const map = {}
@@ -1381,17 +1387,35 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
     setPurchaseForm({ ...emptyPurchaseForm, date: nowIsoDate() })
     setPurchaseError('')
     setPurchaseEntryMode('nf')
+    setEditingPurchaseId(null)
   }
 
   function openPurchaseForm(mode = 'nf') {
     setShowPurchaseForm(true)
     setPurchaseError('')
     setPurchaseEntryMode(mode)
-    setPurchaseForm((prev) => ({
-      ...prev,
-      date: prev?.date || nowIsoDate(),
-      invoiceNumber: mode === 'manual' ? MANUAL_PURCHASE_INVOICE : (mode === purchaseEntryMode ? prev.invoiceNumber : ''),
-    }))
+    setEditingPurchaseId(null)
+    setPurchaseForm({
+      ...emptyPurchaseForm,
+      date: nowIsoDate(),
+      invoiceNumber: mode === 'manual' ? MANUAL_PURCHASE_INVOICE : '',
+    })
+  }
+
+  function openPurchaseEditForm(row) {
+    setEditingPurchaseId(row.id)
+    setPurchaseEntryMode(row.invoiceNumber === MANUAL_PURCHASE_INVOICE ? 'manual' : 'nf')
+    setPurchaseForm({
+      date: normalize(row.date).slice(0, 10) || nowIsoDate(),
+      invoiceNumber: normalize(row.invoiceNumber),
+      itemCode: normalize(row.itemCode),
+      product: normalize(row.product),
+      client: normalize(row.client),
+      quantity: String(row.quantity ?? ''),
+      unitValue: String(row.unitValue ?? ''),
+    })
+    setPurchaseError('')
+    setShowPurchaseForm(true)
   }
 
   async function handlePurchaseSubmit(e) {
@@ -1438,7 +1462,6 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
     }
 
     const payload = {
-      id: makeId(),
       date,
       invoice_number: invoiceNumber,
       item_code: itemCode,
@@ -1446,23 +1469,97 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
       client,
       quantity,
       unit_value: unitValue,
-      balance: quantity,
     }
 
+    setPurchaseSaving(true)
     try {
-      const { data, error: insertError } = await supabase
-        .from('estoque_purchases')
-        .insert(payload)
-        .select('*')
-        .single()
+      if (editingPurchaseId) {
+        const existingPurchase = (purchases || []).find((row) => row.id === editingPurchaseId)
+        if (!existingPurchase) throw new Error('O lançamento selecionado não está mais disponível.')
 
-      if (insertError) throw insertError
+        const hasHistory = purchaseHistoryIds.has(normalize(existingPurchase.id))
+        if (hasHistory && itemCode !== normalize(existingPurchase.itemCode)) {
+          setPurchaseError('Não é possível alterar o código do item após movimentações vinculadas a esta compra.')
+          return
+        }
 
-      setPurchases((prev) => [mapPurchaseFromDb(data), ...(prev || [])])
+        const purchaseQuantity = Number(existingPurchase.quantity)
+        const purchaseBalance = Number(existingPurchase.balance)
+        if (!Number.isFinite(purchaseQuantity) || !Number.isFinite(purchaseBalance)) {
+          throw new Error('Não foi possível calcular o saldo atual deste lançamento.')
+        }
+        const usedQuantity = Math.max(0, purchaseQuantity - purchaseBalance)
+        if (quantity < usedQuantity) {
+          setPurchaseError(`A quantidade não pode ser menor que o já utilizado (${formatQty(usedQuantity)}).`)
+          return
+        }
+
+        const { data, error: updateError } = await supabase
+          .from('estoque_purchases')
+          .update({ ...payload, balance: quantity - usedQuantity })
+          .eq('id', editingPurchaseId)
+          .select('*')
+          .single()
+
+        if (updateError) throw updateError
+
+        setPurchases((prev) => (prev || []).map((row) => (
+          row.id === editingPurchaseId ? mapPurchaseFromDb(data) : row
+        )))
+      } else {
+        const { data, error: insertError } = await supabase
+          .from('estoque_purchases')
+          .insert({ ...payload, id: makeId(), balance: quantity })
+          .select('*')
+          .single()
+
+        if (insertError) throw insertError
+
+        setPurchases((prev) => [mapPurchaseFromDb(data), ...(prev || [])])
+      }
+
       resetPurchaseForm()
       setShowPurchaseForm(false)
     } catch (err) {
-      setPurchaseError(err?.message || 'Não foi possível salvar a compra no Supabase.')
+      setPurchaseError(err?.message || 'Não foi possível salvar o lançamento no Supabase.')
+    } finally {
+      setPurchaseSaving(false)
+    }
+  }
+
+  async function handlePurchaseDelete(row) {
+    if (readOnly) return
+    const hasHistory = purchaseHistoryIds.has(normalize(row?.id))
+    const quantity = Number(row?.quantity)
+    const balance = Number(row?.balance)
+    const usedQty = quantity - balance
+    if (!Number.isFinite(usedQty) || hasHistory || usedQty > 0) {
+      setPurchaseError('Não é possível excluir uma compra que já possui movimentações vinculadas.')
+      return
+    }
+    if (!window.confirm(`Excluir o lançamento da NF ${row.invoiceNumber || '-'} do item ${row.itemCode || '-'}?`)) return
+
+    setPurchaseSaving(true)
+    setPurchaseError('')
+    try {
+      const { data, error: deleteError } = await supabase
+        .from('estoque_purchases')
+        .delete()
+        .eq('id', row.id)
+        .select('id')
+        .single()
+
+      if (deleteError) throw deleteError
+      if (!data) throw new Error('O lançamento não foi encontrado para exclusão.')
+      setPurchases((prev) => (prev || []).filter((purchase) => purchase.id !== row.id))
+      if (editingPurchaseId === row.id) {
+        resetPurchaseForm()
+        setShowPurchaseForm(false)
+      }
+    } catch (err) {
+      setPurchaseError(err?.message || 'Não foi possível excluir o lançamento.')
+    } finally {
+      setPurchaseSaving(false)
     }
   }
 
@@ -2478,7 +2575,10 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                   const sourceItem = itemByCode[normalize(row.itemCode)]
                   const sourceUnit = sourceItem?.unidade || ''
                   const notesText = (row.allocations || [])
-                    .map((a) => `${a.invoiceNumber}: ${formatQtyByUnit(a.usedQty, sourceUnit)}`)
+                    .map((a) => {
+                      const invoiceNumber = purchaseById.get(normalize(a.purchaseId))?.invoiceNumber || a.invoiceNumber
+                      return `${invoiceNumber}: ${formatQtyByUnit(a.usedQty, sourceUnit)}`
+                    })
                     .join(' • ')
 
                   return (
@@ -2614,6 +2714,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                   onClick={() => {
                     if (showPurchaseForm && purchaseEntryMode === 'nf') {
                       setShowPurchaseForm(false)
+                      resetPurchaseForm()
                       setPurchaseError('')
                       return
                     }
@@ -2659,6 +2760,9 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                     onChange={handlePurchaseFieldChange}
                     placeholder="Ex.: 40123"
                     list="compras-codes"
+                    readOnly={Boolean(
+                      editingPurchaseId && purchaseHistoryIds.has(normalize(editingPurchaseId))
+                    )}
                   />
                   <datalist id="compras-codes">
                     {purchasableItems.map((item) => {
@@ -2716,10 +2820,17 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                 </label>
               </div>
 
+              {editingPurchaseId && purchaseHistoryIds.has(normalize(editingPurchaseId)) && (
+                <div className="estoque-alert">
+                  Esta compra possui movimentações vinculadas. O código do item não pode ser alterado, e a quantidade não pode ficar abaixo do já utilizado.
+                </div>
+              )}
+
               <div className="estoque-form-actions" style={{ gap: 8 }}>
                 <button
                   className="btn ghost"
                   type="button"
+                  disabled={purchaseSaving}
                   onClick={() => {
                     resetPurchaseForm()
                     setShowPurchaseForm(false)
@@ -2727,7 +2838,9 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                 >
                   Cancelar
                 </button>
-                <button className="btn primary" type="submit">Dar entrada</button>
+                <button className="btn primary" type="submit" disabled={purchaseSaving}>
+                  {purchaseSaving ? 'Salvando…' : (editingPurchaseId ? 'Salvar alterações' : 'Dar entrada')}
+                </button>
               </div>
             </form>
           )}
@@ -2751,12 +2864,13 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                   <th>Valor unitário</th>
                   <th>Saldo</th>
                   <th>Entregue</th>
+                  {!readOnly && <th>Ações</th>}
                 </tr>
               </thead>
               <tbody>
                 {purchaseRows.length === 0 && (
                   <tr>
-                    <td colSpan="9" className="estoque-empty">
+                    <td colSpan={readOnly ? 9 : 10} className="estoque-empty">
                       Nenhuma compra registrada.
                     </td>
                   </tr>
@@ -2770,6 +2884,7 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                     : null
                   const hasUsage = Number(usedQty) > 0
                   const hasHistory = purchaseHistoryIds.has(normalize(row?.id))
+                  const canDelete = Number.isFinite(usedQty) && !hasHistory && !hasUsage && !purchaseSaving
                   const itemImageUrl = normalize(itemByCode[normalize(row?.itemCode)]?.image_url)
 
                   return (
@@ -2803,6 +2918,31 @@ export default function Estoque({ readOnly = false, allowedClient = '', enablePr
                           formatQty(usedQty)
                         )}
                       </td>
+                      {!readOnly && (
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn ghost"
+                              onClick={() => openPurchaseEditForm(row)}
+                              disabled={purchaseSaving}
+                              style={{ padding: '4px 8px' }}
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              className="btn ghost"
+                              onClick={() => handlePurchaseDelete(row)}
+                              disabled={!canDelete}
+                              title={canDelete ? 'Excluir lançamento' : 'Não é possível excluir uma compra com movimentações vinculadas'}
+                              style={{ padding: '4px 8px' }}
+                            >
+                              Excluir
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   )
                 })}

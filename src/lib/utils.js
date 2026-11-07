@@ -59,7 +59,7 @@ export function getOrderStopDisplay(ordem, paradas = []) {
   return {
     openStop,
     stopReason: openStop?.reason || ordem?.reason || '',
-    stopStartedAt: openStop?.started_at || ordem?.scheduled_stop_started_at || ordem?.active_stop_started_at || null,
+    stopStartedAt: openStop?.started_at || ordem?.active_stop_started_at || null,
   }
 }
 

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ensureAnonymousSession, SUPABASE_CACHE_SCOPE, supabase } from '../lib/supabaseClient'
 import { MAQUINAS, MOTIVOS_PARADA } from '../lib/constants'
 import { localDateTimeToISO } from '../lib/utils'
-import { getScheduledStopWindowAt, SCHEDULED_STOP_REASON } from '../lib/shifts'
 import {
   buildRegistroGroups,
   deriveRuntimeOrders,
@@ -178,13 +177,10 @@ function mergeScheduledStopRows(...collections) {
 
 function isPinnedToPanel(order) {
   const status = String(order?.status || '').trim().toUpperCase()
-  const underlyingStatus = String(order?.underlying_status || '').trim().toUpperCase()
 
   return Boolean(
     (status && status !== 'AGUARDANDO')
-    || (underlyingStatus && underlyingStatus !== 'AGUARDANDO')
     || String(order?.active_session_id || '').trim()
-    || order?.scheduled_stop_active
   )
 }
 
@@ -200,63 +196,6 @@ function compareMachineOrderPriority(left, right) {
   const leftCreatedAt = Date.parse(left?.created_at || '') || 0
   const rightCreatedAt = Date.parse(right?.created_at || '') || 0
   return leftCreatedAt - rightCreatedAt
-}
-
-function getScheduledStopValidationMessage() {
-  return 'Máquina em parada programada no horário de Brasília. A produção só pode operar de segunda a sexta e no sábado até 13:00, com retomada no domingo às 23:00.'
-}
-
-function isScheduledStopRowActiveNow(stop, nowIso = new Date().toISOString()) {
-  if (!stop || stop?.ended_at) return false
-
-  const nowMs = Date.parse(nowIso)
-  if (!Number.isFinite(nowMs)) return false
-
-  const startedAtMs = Date.parse(stop?.started_at || '')
-  const expectedEndAtMs = Date.parse(stop?.expected_end_at || '')
-
-  if (Number.isFinite(startedAtMs) && startedAtMs > nowMs) return false
-  if (Number.isFinite(expectedEndAtMs) && expectedEndAtMs <= nowMs) return false
-
-  return !!getScheduledStopWindowAt(nowIso)
-}
-
-function applyPersistedScheduledStopsToOrders(orders, scheduledStops) {
-  const openScheduledStopsByOrderId = new Map()
-  const nowIso = new Date().toISOString()
-
-  for (const stop of scheduledStops || []) {
-    if (!isScheduledStopRowActiveNow(stop, nowIso)) continue
-    const orderKey = stop?.order_id != null ? String(stop.order_id).trim() : ''
-    if (!orderKey) continue
-
-    const existing = openScheduledStopsByOrderId.get(orderKey)
-    const existingStartedAt = Date.parse(existing?.started_at || '') || 0
-    const candidateStartedAt = Date.parse(stop?.started_at || '') || 0
-    if (!existing || candidateStartedAt >= existingStartedAt) {
-      openScheduledStopsByOrderId.set(orderKey, stop)
-    }
-  }
-
-  return (orders || []).map((order) => {
-    const orderKey = order?.source_order_id != null
-      ? String(order.source_order_id)
-      : (order?.id != null ? String(order.id) : '')
-    const scheduledStop = openScheduledStopsByOrderId.get(orderKey)
-    if (!scheduledStop || order?.finalized) return order
-
-    return {
-      ...order,
-      underlying_status: order?.underlying_status || order?.status || null,
-      underlying_reason: order?.underlying_reason || order?.reason || null,
-      status: 'PARADA',
-      reason: scheduledStop.reason || SCHEDULED_STOP_REASON,
-      scheduled_stop_active: true,
-      scheduled_stop_reason: scheduledStop.reason || SCHEDULED_STOP_REASON,
-      scheduled_stop_started_at: scheduledStop.started_at || null,
-      scheduled_stop_ends_at: scheduledStop.expected_end_at || scheduledStop.ended_at || null,
-    }
-  })
 }
 
 export default function useOrders({ actor = null } = {}) {
@@ -773,9 +712,8 @@ export default function useOrders({ actor = null } = {}) {
   }, [fetchRuntimeSnapshot, scheduleRuntimeRefresh, scheduledStopsTableState])
 
   const ativosPorMaquina = useMemo(() => {
-    const ordensVisiveis = applyPersistedScheduledStopsToOrders(ordens, scheduledStops)
     const map = Object.fromEntries(MAQUINAS.map((machineId) => [machineId, []]))
-    ordensVisiveis.forEach((order) => {
+    ordens.forEach((order) => {
       if (!order?.finalized && map[order.machine_id]) {
         map[order.machine_id].push(order)
       }
@@ -784,9 +722,9 @@ export default function useOrders({ actor = null } = {}) {
       map[machineId] = [...map[machineId]].sort(compareMachineOrderPriority)
     }
     return map
-  }, [ordens, scheduledStops])
+  }, [ordens])
 
-  const ordensVisiveis = useMemo(() => applyPersistedScheduledStopsToOrders(ordens, scheduledStops), [ordens, scheduledStops])
+  const ordensVisiveis = ordens
 
   const lastFinalizadoPorMaquina = useMemo(() => {
     const map = Object.fromEntries(MAQUINAS.map((machineId) => [machineId, null]))
@@ -953,11 +891,6 @@ export default function useOrders({ actor = null } = {}) {
       return false
     }
 
-    if (getScheduledStopWindowAt(localDateTimeToISO(data, hora))) {
-      alert(getScheduledStopValidationMessage())
-      return false
-    }
-
     await ensureAnonymousSession()
     const { error } = await supabase.rpc('production_start_order', {
       p_order_id: String(ordem.source_order_id || ordem.id),
@@ -1028,11 +961,6 @@ export default function useOrders({ actor = null } = {}) {
       return false
     }
 
-    if (getScheduledStopWindowAt(localDateTimeToISO(data, hora))) {
-      alert(getScheduledStopValidationMessage())
-      return false
-    }
-
     if (!skipValidation && !hasActiveSession(ordem)) {
       alert('Esta ordem está sem sessão ativa. Regularize iniciando a produção novamente antes de retomar.')
       return false
@@ -1064,11 +992,6 @@ export default function useOrders({ actor = null } = {}) {
     const cavities = Number(cavitiesOpen || 0)
     if (!Number.isFinite(cavities) || cavities <= 0) {
       alert('Informe a quantidade de cavidades abertas para baixa eficiência.')
-      return false
-    }
-
-    if (getScheduledStopWindowAt(localDateTimeToISO(data, hora))) {
-      alert(getScheduledStopValidationMessage())
       return false
     }
 
@@ -1125,10 +1048,6 @@ export default function useOrders({ actor = null } = {}) {
     const atual = ordem.status
     const currentStatus = String(atual || '').toUpperCase()
     const activeSession = hasActiveSession(ordem)
-
-    if (!skipValidation && ordem?.scheduled_stop_active && targetStatus !== 'PARADA') {
-      return { action: 'alert', message: getScheduledStopValidationMessage() }
-    }
 
     if (targetStatus === 'AGUARDANDO' && currentStatus !== 'AGUARDANDO') {
       return { action: 'alert', message: 'Após iniciar a produção, não é permitido voltar para "Aguardando".' }

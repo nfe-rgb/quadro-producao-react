@@ -3,8 +3,6 @@ import { MAQUINAS } from './constants.js'
 
 export const PRODUCTION_SCHEDULE_ZONE = 'America/Sao_Paulo'
 export const DEFAULT_PRODUCTION_EFFICIENCY = 0.85
-export const WEEKEND_STOP_START_HOUR = 13
-export const WEEKEND_STOP_END_HOUR = 23
 
 function getQueueOrderId(order) {
   return String(order?.source_order_id ?? order?.id ?? '')
@@ -26,19 +24,13 @@ function getQueueOrderCavities(order, catalogCavities, status) {
 function compareQueueOrders(left, right) {
   const leftStatus = String(left?.status || '').toUpperCase()
   const rightStatus = String(right?.status || '').toUpperCase()
-  const leftUnderlyingStatus = String(left?.underlying_status || '').toUpperCase()
-  const rightUnderlyingStatus = String(right?.underlying_status || '').toUpperCase()
   const leftPinned = Number(Boolean(
     (leftStatus && leftStatus !== 'AGUARDANDO')
-    || (leftUnderlyingStatus && leftUnderlyingStatus !== 'AGUARDANDO')
     || left?.active_session_id
-    || left?.scheduled_stop_active
   ))
   const rightPinned = Number(Boolean(
     (rightStatus && rightStatus !== 'AGUARDANDO')
-    || (rightUnderlyingStatus && rightUnderlyingStatus !== 'AGUARDANDO')
     || right?.active_session_id
-    || right?.scheduled_stop_active
   ))
   if (leftPinned !== rightPinned) return rightPinned - leftPinned
   const leftPos = Number.isFinite(Number(left?.pos)) ? Number(left.pos) : 999999
@@ -49,9 +41,7 @@ function compareQueueOrders(left, right) {
 
 export function isQueuedProductionOrder(order) {
   const status = String(order?.status || '').toUpperCase()
-  const underlyingStatus = String(order?.underlying_status || '').toUpperCase()
   return status === 'AGUARDANDO'
-    || (!order?.active_session_id && order?.scheduled_stop_active && underlyingStatus === 'AGUARDANDO')
 }
 
 export function buildProductionForecasts(ordersByMachine, techByCode, plansById, now) {
@@ -67,7 +57,6 @@ export function buildProductionForecasts(ordersByMachine, techByCode, plansById,
       const active = Boolean(order?.active_session_id)
       const isProducing = active && ['PRODUZINDO', 'BAIXA_EFICIENCIA'].includes(status)
       const isStopped = status === 'PARADA'
-      const expectedStopEnd = order?.scheduled_stop_ends_at ? asDateTime(order.scheduled_stop_ends_at) : null
       const productCode = getQueueProductCode(order?.product)
       const tech = techByCode[productCode]
       const calculationCavities = tech
@@ -92,11 +81,8 @@ export function buildProductionForecasts(ordersByMachine, techByCode, plansById,
       if (blockedByUnknownDuration) {
         blockedReason = 'Previsão indisponível: duração da ordem anterior desconhecida.'
       } else if (isStopped) {
-        if (expectedStopEnd?.isValid && expectedStopEnd > now) start = expectedStopEnd
-        else {
-          blockedReason = 'Máquina parada sem horário previsto de retomada.'
-          blockedByUnknownDuration = true
-        }
+        blockedReason = 'Máquina parada sem horário previsto de retomada.'
+        blockedByUnknownDuration = true
       } else if (status !== 'AGUARDANDO' && !active) {
         blockedReason = 'Previsão indisponível: regularize a sessão de produção desta ordem.'
         blockedByUnknownDuration = true
@@ -159,19 +145,6 @@ function asDateTime(value, zone = PRODUCTION_SCHEDULE_ZONE) {
   return parsed
 }
 
-function getWeekendPauseAt(dateTime) {
-  const saturday = dateTime.weekday === 6
-    ? dateTime.startOf('day')
-    : dateTime.weekday === 7
-      ? dateTime.startOf('day').minus({ days: 1 })
-      : null
-  if (!saturday) return null
-
-  const start = saturday.set({ hour: WEEKEND_STOP_START_HOUR, minute: 0, second: 0, millisecond: 0 })
-  const end = saturday.plus({ days: 1 }).set({ hour: WEEKEND_STOP_END_HOUR, minute: 0, second: 0, millisecond: 0 })
-  return dateTime >= start && dateTime < end ? { start, end } : null
-}
-
 export function getProductionRate({ cycleSeconds, cavities, efficiency = DEFAULT_PRODUCTION_EFFICIENCY }) {
   const cycle = Number(cycleSeconds)
   const cavityCount = Number(cavities)
@@ -195,66 +168,19 @@ export function getProductionDurationSeconds(quantity, rate) {
 }
 
 export function normalizeProductionStart(startInput, zone = PRODUCTION_SCHEDULE_ZONE) {
-  let start = asDateTime(startInput, zone)
-  if (!start.isValid) return null
-  const pause = getWeekendPauseAt(start)
-  if (pause) start = pause.end
-  return start
+  const start = asDateTime(startInput, zone)
+  return start.isValid ? start : null
 }
 
 export function addProductionDuration(startInput, durationSeconds, zone = PRODUCTION_SCHEDULE_ZONE) {
   const duration = Number(durationSeconds)
   const start = normalizeProductionStart(startInput, zone)
   if (!start?.isValid || !Number.isFinite(duration) || duration < 0) return null
-  if (duration === 0) return start.toISO()
-
-  let cursor = start
-  let remainingMs = duration * 1000
-  while (remainingMs > 0) {
-    const local = cursor.setZone(zone)
-    const daysUntilSaturday = (6 - local.weekday + 7) % 7
-    const nextSaturday = local.startOf('day').plus({ days: daysUntilSaturday })
-    const pauseStart = nextSaturday.set({ hour: WEEKEND_STOP_START_HOUR, minute: 0, second: 0, millisecond: 0 })
-    const pause = getWeekendPauseAt(cursor)
-
-    if (pause) {
-      cursor = pause.end
-      continue
-    }
-
-    const availableMs = pauseStart.toMillis() - cursor.toMillis()
-    if (availableMs <= 0) {
-      cursor = pauseStart.plus({ days: 1 }).set({ hour: WEEKEND_STOP_END_HOUR })
-      continue
-    }
-    if (remainingMs <= availableMs) return cursor.plus({ milliseconds: remainingMs }).toISO()
-
-    remainingMs -= availableMs
-    cursor = pauseStart.plus({ days: 1 }).set({ hour: WEEKEND_STOP_END_HOUR, minute: 0, second: 0, millisecond: 0 })
-  }
-
-  return cursor.toISO()
+  return start.plus({ milliseconds: duration * 1000 }).toISO()
 }
 
-export function getWeekendStopsInRange(startInput, endInput, zone = PRODUCTION_SCHEDULE_ZONE) {
-  const start = asDateTime(startInput, zone)
-  const end = asDateTime(endInput, zone)
-  if (!start.isValid || !end.isValid || end <= start) return []
-
-  const intervals = []
-  let saturday = start.startOf('day').minus({ days: (start.weekday + 1) % 7 })
-  if (saturday.plus({ days: 1 }).set({ hour: WEEKEND_STOP_END_HOUR }) <= start) {
-    saturday = saturday.plus({ days: 7 })
-  }
-  while (saturday.set({ hour: WEEKEND_STOP_START_HOUR }) < end) {
-    const pauseStart = saturday.set({ hour: WEEKEND_STOP_START_HOUR, minute: 0, second: 0, millisecond: 0 })
-    const pauseEnd = saturday.plus({ days: 1 }).set({ hour: WEEKEND_STOP_END_HOUR, minute: 0, second: 0, millisecond: 0 })
-    const clippedStart = pauseStart < start ? start : pauseStart
-    const clippedEnd = pauseEnd > end ? end : pauseEnd
-    if (clippedEnd > clippedStart) intervals.push({ start: clippedStart.toISO(), end: clippedEnd.toISO() })
-    saturday = saturday.plus({ days: 7 })
-  }
-  return intervals
+export function getWeekendStopsInRange() {
+  return []
 }
 
 export function getDelayMetrics(order, plan) {

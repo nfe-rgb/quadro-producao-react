@@ -8,8 +8,8 @@ import {
   getDueDateRisk,
   getProductionDurationSeconds,
   getProductionRate,
+  getWeekendStopsInRange,
 } from './productionSchedule.js'
-import { getScheduledStopWindowAt } from './shifts.js'
 
 const zone = 'America/Sao_Paulo'
 const iso = (value) => DateTime.fromISO(value, { zone }).toISO()
@@ -122,30 +122,24 @@ test('uses active low-efficiency cavities and blocks an invalid queue forecast',
   assert.equal(invalidQuantity.updatedEndAt, null)
 })
 
-test('pauses Saturday at 13:00 and resumes Sunday at 23:00', () => {
-  assert.equal(addProductionDuration(iso('2026-10-24T10:00:00'), 19 * 3600), iso('2026-10-26T15:00:00'))
+test('continues production forecasts through overtime and weekends', () => {
+  assert.equal(addProductionDuration(iso('2026-10-24T10:00:00'), 19 * 3600), iso('2026-10-25T05:00:00'))
   const rate = getProductionRate({ cycleSeconds: 15, cavities: 5 })
   const duration = getProductionDurationSeconds(20000, rate.scheduledPiecesPerHour)
   const result = DateTime.fromISO(addProductionDuration(iso('2026-10-24T10:00:00'), duration), { setZone: true }).setZone(zone)
-  assert.equal(result.toFormat('yyyy-LL-dd HH:mm'), '2026-10-26 15:36')
+  assert.equal(result.toFormat('yyyy-LL-dd HH:mm'), '2026-10-25 05:36')
 })
 
-test('handles exact pause boundaries and starts scheduled during the pause', () => {
+test('does not shift production starts or durations at former pause boundaries', () => {
   assert.equal(addProductionDuration(iso('2026-10-24T10:00:00'), 3 * 3600), iso('2026-10-24T13:00:00'))
-  assert.equal(addProductionDuration(iso('2026-10-24T13:00:00'), 0), iso('2026-10-25T23:00:00'))
-  assert.equal(addProductionDuration(iso('2026-10-24T13:00:00'), 3600), iso('2026-10-26T00:00:00'))
-  assert.equal(addProductionDuration(iso('2026-10-25T22:59:00'), 60), iso('2026-10-25T23:01:00'))
+  assert.equal(addProductionDuration(iso('2026-10-24T13:00:00'), 0), iso('2026-10-24T13:00:00'))
+  assert.equal(addProductionDuration(iso('2026-10-24T13:00:00'), 3600), iso('2026-10-24T14:00:00'))
+  assert.equal(addProductionDuration(iso('2026-10-25T22:59:00'), 60), iso('2026-10-25T23:00:00'))
+  assert.deepEqual(getWeekendStopsInRange(iso('2026-10-24T00:00:00'), iso('2026-10-26T00:00:00')), [])
 })
 
-test('central shift rules expose the same weekend pause boundaries', () => {
-  assert.equal(getScheduledStopWindowAt(iso('2026-10-24T12:59:00')), null)
-  assert.ok(getScheduledStopWindowAt(iso('2026-10-24T13:00:00')))
-  assert.ok(getScheduledStopWindowAt(iso('2026-10-25T22:59:00')))
-  assert.equal(getScheduledStopWindowAt(iso('2026-10-25T23:00:00')), null)
-})
-
-test('subtracts every weekend pause crossed by a long order', () => {
-  assert.equal(addProductionDuration(iso('2026-10-24T10:00:00'), 40 * 3600), iso('2026-10-27T12:00:00'))
+test('counts all weekend overtime in long production forecasts', () => {
+  assert.equal(addProductionDuration(iso('2026-10-24T10:00:00'), 40 * 3600), iso('2026-10-26T02:00:00'))
 })
 
 test('keeps start and end delay metrics independent', () => {

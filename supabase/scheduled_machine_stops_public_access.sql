@@ -54,7 +54,6 @@ alter table public.scheduled_machine_stops disable row level security;
 
 commit;
 
--- Opcional para automação 100% no banco:
--- 1. habilite a extensão pg_cron no projeto Supabase;
--- 2. crie jobs chamando uma rotina própria de abertura/fechamento desses eventos.
--- O frontend deste repositório já faz a sincronização best-effort quando a aplicação está aberta.
+-- Esta tabela é mantida apenas para consultar o histórico de paradas programadas antigas.
+-- Para encerrar jobs já instalados e liberar paradas abertas, execute
+-- scheduled_machine_stops_pg_cron.sql.
