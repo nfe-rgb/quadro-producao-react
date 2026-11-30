@@ -111,7 +111,7 @@
   border-radius: 999px;
   background: var(--tv-status-color);
   color: var(--tv-status-text);
-  font-size: clamp(10px, 0.75vw, 12px);
+  font-size: clamp(9px, 0.65vw, 11px);
   font-weight: 800;
   line-height: 1.2;
   white-space: nowrap;
@@ -166,7 +166,7 @@
 
 .tv-item-title {
   color: #334155;
-  font-size: clamp(11px, 0.82vw, 13px);
+  font-size: clamp(10px, 0.75vw, 12px);
   font-weight: 900;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -227,7 +227,7 @@
   gap: 1px;
   min-width: 0;
   padding: 0;
-  font-size: clamp(10px, 0.75vw, 12px);
+  font-size: clamp(8px, 0.62vw, 10px);
   line-height: 1.05;
 }
 
@@ -278,7 +278,7 @@
   gap: 2px;
   min-width: 0;
   color: #334155;
-  font-size: clamp(10px, 0.72vw, 12px);
+  font-size: clamp(9px, 0.65vw, 11px);
   line-height: 1.08;
   overflow-wrap: anywhere;
 }
@@ -388,7 +388,7 @@
 }
 
 .tv-item-wrap .small {
-  font-size: clamp(10px, 0.75vw, 12px);
+  font-size: clamp(8px, 0.62vw, 10px);
   line-height: 1.05;
 }
 
@@ -398,7 +398,7 @@
   border-radius: 4px;
   background: #fef3c7;
   color: #92400e;
-  font-size: clamp(9px, 0.65vw, 11px);
+  font-size: clamp(8px, 0.6vw, 10px);
   font-weight: 800;
   line-height: 1.2;
 }
@@ -492,7 +492,7 @@
   }
 
   .tv-item-wrap .etiqueta-tv-layout {
-    font-size: clamp(10px, 0.75vw, 12px);
+    font-size: clamp(8px, 0.62vw, 10px);
   }
 
   .tv-transition-notice {
