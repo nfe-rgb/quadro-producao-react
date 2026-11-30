@@ -225,7 +225,7 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
             .replaceAll("_", "-");
 
           return (
-            <section key={machineId} className="column tv-column">
+            <section key={machineId} className={`column tv-column tv-column--${statusClassName}`}>
               <div className="column-header tv-column-header">
                 <div className="tv-machine-name">{machineId}</div>
                 <div className="tv-header-timers">

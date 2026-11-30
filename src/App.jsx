@@ -615,7 +615,6 @@ export default function App(){
             <>
               <button className={`tabbtn ${tab==='painel'?'active':''}`} onClick={()=>setTab('painel')}>Painel</button>
               <button className={`tabbtn ${tab==='lista'?'active':''}`} onClick={()=>setTab('lista')}>Lista</button>
-              {hasPcpAccess && <button className="tabbtn" onClick={()=>navigate('/pcp')}>PCP</button>}
               {hasGestaoAccess && (
                 <button className={`tabbtn ${tab==='pedidos'?'active':''}`} onClick={()=>setTab('pedidos')}>Pedidos</button>
               )}
