@@ -48,15 +48,24 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
   const volumeDisplay = hasTotalCaixas
     ? `${fmtThousands(caixasApontadas)}/${fmtThousands(totalCaixas)}`
     : null
-  const saldoBadge = hasTotalCaixas ? (
-    <div className={`etiqueta-saldo ${compactPills ? 'etiqueta-saldo-compact' : ''}`}>
-      <span>
-        Saldo:{' '}
-        <strong>{productionLoading || productionLoadError ? productionCountLabel : fmtThousands(saldoCaixas)}</strong>{' '}
-        {tvLayout ? 'Volumes' : 'Caixas'}
-      </span>
-    </div>
-  ) : null
+  const saldoBadge = hasTotalCaixas
+    ? tvLayout
+      ? (
+        <div className="etiqueta-tv-meta-cell">
+          <span>Saldo</span>
+          <strong>{productionLoading || productionLoadError ? productionCountLabel : fmtThousands(saldoCaixas)}</strong>
+        </div>
+      )
+      : (
+        <div className={`etiqueta-saldo ${compactPills ? 'etiqueta-saldo-compact' : ''}`}>
+          <span>
+            Saldo:{' '}
+            <strong>{productionLoading || productionLoadError ? productionCountLabel : fmtThousands(saldoCaixas)}</strong>{' '}
+            Caixas
+          </span>
+        </div>
+      )
+    : null
 
   const effectiveLidasCaixas = Number.isFinite(caixasApontadas)
     ? caixasApontadas
@@ -197,7 +206,12 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
             <b>Pçs:</b>
             <span>
               {displayLidas != null
-                ? `${fmtThousands(displayLidas)}/${fmtThousands(o.qty)}`
+                ? (
+                  <>
+                    <strong>{fmtThousands(displayLidas)}</strong>
+                    <span className="etiqueta-tv-planned-quantity"> / {fmtThousands(o.qty)}</span>
+                  </>
+                )
                 : fmtThousands(o.qty)}
             </span>
           </div>
@@ -214,11 +228,21 @@ export default function Etiqueta({ o, variant = 'painel', lidasCaixas, lidasPeca
               <small>{progressPercent}%</small>
             </div>
           )}
-          {saldoBadge}
         </div>
         <div className="etiqueta-tv-meta">
-          {volumeDisplay && <div><b>Volumes:</b> {volumeDisplay}</div>}
-          {o.standard && <div><b>Padrão:</b> {fmtThousands(o.standard)}</div>}
+          {volumeDisplay && (
+            <div className="etiqueta-tv-meta-cell">
+              <span>Volumes</span>
+              <strong>{volumeDisplay}</strong>
+            </div>
+          )}
+          {saldoBadge}
+          {o.standard && (
+            <div className="etiqueta-tv-meta-cell">
+              <span>Padrão</span>
+              <strong>{fmtThousands(o.standard)}</strong>
+            </div>
+          )}
         </div>
       </div>
     )

@@ -19,7 +19,6 @@ function ItemResumo({ title, ordem, stopReason, productionTotals, isCurrent = fa
       <div className={`tv-item-wrap${isCurrent ? " tv-item-wrap--current" : ""}`}>
         <div className="tv-item-title">{title}</div>
         <div className="tv-item-empty-card">
-          <span aria-hidden="true">▣</span>
           <strong>SEM PROGRAMAÇÃO</strong>
         </div>
       </div>
@@ -252,7 +251,7 @@ export default function PainelTV({ ativosPorMaquina, paradas, lastFinalizadoPorM
                   />
                   <AvisoTransicao notice={notice} />
                   <ItemResumo
-                    title="Próximo"
+                    title="Próxima O.P."
                     ordem={proximo}
                     stopReason=""
                     productionTotals={productionTotals}
